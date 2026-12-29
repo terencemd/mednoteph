@@ -40,6 +40,7 @@ import {
   signOutDoctor,
 } from './firebase';
 import {
+  DuplicatePaymentReferenceError,
   createDoctorRecordsBatch,
   deleteDoctorRequestFromCloud,
   saveDoctorUpdateToCloud,
@@ -60,6 +61,7 @@ import {
   loadRequests,
   saveRequests,
 } from './utils/dateAndId';
+import { validatePaymentReference } from './utils/paymentVerification';
 
 const SERVICE_ICONS: Record<Exclude<ServiceId, 'pregnancy_lab'>, typeof FileText> = {
   medcert: FileText,
@@ -102,6 +104,7 @@ export default function App() {
   const [labResultFile, setLabResultFile] = useState<UploadedSignedDocument | null>(null);
   const [paymentApp, setPaymentApp] = useState<PaymentApp>('GCash');
   const [paymentRef, setPaymentRef] = useState('');
+  const [paymentReceiptFile, setPaymentReceiptFile] = useState<UploadedSignedDocument | null>(null);
   const [privacyConsent, setPrivacyConsent] = useState(false);
   const [formError, setFormError] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -317,8 +320,19 @@ export default function App() {
       return;
     }
 
-    if (!trimmedRef || trimmedRef.length < 2 || trimmedRef.length > 100) {
-      setFormError('Please enter your QR Ph / GCash / Maya transaction reference number.');
+    const refValidation = validatePaymentReference(paymentApp, trimmedRef);
+    if (!refValidation.valid) {
+      setFormError(
+        refValidation.error ||
+          'Please enter a valid QR Ph / GCash / Maya transaction reference number.'
+      );
+      return;
+    }
+
+    if (!paymentReceiptFile) {
+      setFormError(
+        'Please upload a screenshot or PDF of your payment receipt showing the amount and Reference No.'
+      );
       return;
     }
 
@@ -330,69 +344,89 @@ export default function App() {
     const existingIds = new Set(localRequests.map((r) => r.id));
     const newId = generateReferenceId(existingIds);
 
-    const newRequest: MedNoteRequest = {
-      id: newId,
-      createdAt: new Date().toISOString(),
-      serviceId: selectedService.id,
-      serviceName: selectedService.title,
-      fee: selectedService.fee,
-      fullName: trimmedName,
-      ageSex: `${trimmedAge} / ${sex}`.slice(0, 40),
-      email: trimmedEmail,
-      mobileNumber: trimmedMobile,
-      clinicalNotes:
-        trimmedNotes ||
-        (selectedServiceId === 'lab_request'
-          ? 'General Medicine laboratory panel requested.'
-          : selectedServiceId === 'lab_interpretation'
-            ? 'Uploaded laboratory result for typewritten physician interpretation.'
-            : ''),
-      labRequest:
-        selectedServiceId === 'lab_request'
-          ? labRequest
-          : selectedServiceId === 'lab_interpretation'
-            ? interpCategories
-            : undefined,
-      labResultFileMeta:
-        selectedServiceId === 'lab_interpretation' && labResultFile
-          ? {
-              fileName: labResultFile.fileName,
-              mimeType: labResultFile.mimeType,
-              uploadedAt: labResultFile.uploadedAt,
-            }
-          : undefined,
-      patientLabResultFile:
-        selectedServiceId === 'lab_interpretation' && labResultFile
-          ? labResultFile
-          : undefined,
-      paymentApp,
-      paymentReferenceNumber: trimmedRef,
-      privacyConsentAccepted: privacyConsent,
-      status: 'Pending Review',
-      doctorData: {
-        physicianName: '',
-        credentials: 'MD',
-        prcLicenseNumber: '',
-        findingsOrAssessment: '',
-        recommendationsOrRemarks: '',
-        restDaysOrClearance: '',
-        signatureMode: 'drawn',
-        typedSignature: '',
-        drawnSignatureDataUrl: DEFAULT_PHYSICIAN_SIGNATURE_PATH,
-        issuedAt: '',
-      },
-    };
-
     setIsSubmitting(true);
     try {
+      const newRequest: MedNoteRequest = {
+        id: newId,
+        createdAt: new Date().toISOString(),
+        serviceId: selectedService.id,
+        serviceName: selectedService.title,
+        fee: selectedService.fee,
+        fullName: trimmedName,
+        ageSex: `${trimmedAge} / ${sex}`.slice(0, 40),
+        email: trimmedEmail,
+        mobileNumber: trimmedMobile,
+        clinicalNotes:
+          trimmedNotes ||
+          (selectedServiceId === 'lab_request'
+            ? 'General Medicine laboratory panel requested.'
+            : selectedServiceId === 'lab_interpretation'
+              ? 'Uploaded laboratory result for typewritten physician interpretation.'
+              : ''),
+        labRequest:
+          selectedServiceId === 'lab_request'
+            ? labRequest
+            : selectedServiceId === 'lab_interpretation'
+              ? interpCategories
+              : undefined,
+        labResultFileMeta:
+          selectedServiceId === 'lab_interpretation' && labResultFile
+            ? {
+                fileName: labResultFile.fileName,
+                mimeType: labResultFile.mimeType,
+                uploadedAt: labResultFile.uploadedAt,
+              }
+            : undefined,
+        patientLabResultFile:
+          selectedServiceId === 'lab_interpretation' && labResultFile
+            ? labResultFile
+            : undefined,
+        paymentApp,
+        paymentReferenceNumber: refValidation.normalized,
+        paymentReceiptMeta: {
+          fileName: paymentReceiptFile.fileName,
+          mimeType: paymentReceiptFile.mimeType,
+          uploadedAt: paymentReceiptFile.uploadedAt,
+        },
+        paymentReceiptFile,
+        paymentVerification: {
+          status: 'unverified',
+          summary: 'Payment receipt attached — awaiting automated bank email or AI check.',
+          checkedAt: new Date().toISOString(),
+        },
+        privacyConsentAccepted: privacyConsent,
+        status: 'Pending Review',
+        doctorData: {
+          physicianName: '',
+          credentials: 'MD',
+          prcLicenseNumber: '',
+          findingsOrAssessment: '',
+          recommendationsOrRemarks: '',
+          restDaysOrClearance: '',
+          signatureMode: 'drawn',
+          typedSignature: '',
+          drawnSignatureDataUrl: DEFAULT_PHYSICIAN_SIGNATURE_PATH,
+          issuedAt: '',
+        },
+      };
+
       await submitPatientRequestToCloud(newRequest);
-      const { patientLabResultFile: _omit, ...slimRequest } = newRequest;
-      void _omit;
+      const {
+        patientLabResultFile: _omitLab,
+        paymentReceiptFile: _omitReceipt,
+        ...slimRequest
+      } = newRequest;
+      void _omitLab;
+      void _omitReceipt;
       setLocalRequests((prev) => [slimRequest, ...prev]);
       setSubmittedRequest(slimRequest);
       window.scrollTo({ top: 0, behavior: 'smooth' });
     } catch (error) {
-      setFormError(formatFirebaseQuotaOrPermissionMessage(error));
+      if (error instanceof DuplicatePaymentReferenceError) {
+        setFormError(error.message);
+      } else {
+        setFormError(formatFirebaseQuotaOrPermissionMessage(error));
+      }
     } finally {
       setIsSubmitting(false);
     }
@@ -411,6 +445,7 @@ export default function App() {
     setLabResultFile(null);
     setPaymentApp('GCash');
     setPaymentRef('');
+    setPaymentReceiptFile(null);
     setPrivacyConsent(false);
     setFormError('');
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -904,8 +939,10 @@ export default function App() {
                         fee={selectedService.fee}
                         paymentApp={paymentApp}
                         referenceNumber={paymentRef}
+                        receiptFile={paymentReceiptFile}
                         onPaymentAppChange={setPaymentApp}
                         onReferenceNumberChange={setPaymentRef}
+                        onReceiptFileChange={setPaymentReceiptFile}
                       />
 
                       {/* Messenger Privacy Reminder & RA 10173 Consent */}

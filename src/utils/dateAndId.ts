@@ -70,11 +70,19 @@ export function loadRequests(): MedNoteRequest[] {
 
 export function saveRequests(requests: MedNoteRequest[]): void {
   try {
-    const slim = requests.map(({ patientLabResultFile: _p, uploadedSignedDocument: _u, ...rest }) => {
-      void _p;
-      void _u;
-      return rest;
-    });
+    const slim = requests.map(
+      ({
+        patientLabResultFile: _p,
+        uploadedSignedDocument: _u,
+        paymentReceiptFile: _r,
+        ...rest
+      }) => {
+        void _p;
+        void _u;
+        void _r;
+        return rest;
+      }
+    );
     localStorage.setItem(STORAGE_KEY, JSON.stringify(slim));
   } catch {
     // Ignore storage quota errors gracefully

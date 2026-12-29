@@ -60,8 +60,36 @@ export interface UploadedFileMeta {
   uploadedAt: string;
 }
 
+export type PaymentVerificationStatus =
+  | 'unverified'
+  | 'ai_verified'
+  | 'ai_flagged'
+  | 'bank_verified'
+  | 'manual_verified';
+
+export interface PaymentVerificationData {
+  status: PaymentVerificationStatus;
+  summary: string;
+  extractedAmount?: number;
+  extractedReference?: string;
+  extractedRecipient?: string;
+  extractedDateTime?: string;
+  flags?: string[];
+  checkedAt: string;
+  verifiedBy?: string;
+}
+
+export interface VerifiedBankCredit {
+  normalizedRef: string;
+  rawRef: string;
+  amount: number;
+  source: string;
+  receivedAt: string;
+  emailSubject?: string;
+}
+
 export interface MedNoteRequest {
-  id: string; // e.g. MN-48K9P2
+  id: string; // e.g. MN-48291
   createdAt: string;
   serviceId: ServiceId;
   serviceName: string;
@@ -77,6 +105,9 @@ export interface MedNoteRequest {
   prenatal?: PrenatalDetails;
   paymentApp: PaymentApp;
   paymentReferenceNumber: string;
+  paymentReceiptMeta?: UploadedFileMeta;
+  paymentReceiptFile?: UploadedSignedDocument;
+  paymentVerification?: PaymentVerificationData;
   privacyConsentAccepted: boolean;
   status: RequestStatus;
   doctorData?: DoctorIssuanceData;

@@ -23,15 +23,11 @@ service cloud.firestore {
       return request.auth != null;
     }
 
-    function isVerifiedUser() {
-      return isSignedIn() && request.auth.token.email_verified == true;
-    }
-
     function isAdmin() {
-      return isVerifiedUser() && (
-        request.auth.token.email.lower() == 'burgoterence@gmail.com' ||
-        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
-      );
+      return isSignedIn() &&
+        'email' in request.auth.token &&
+        request.auth.token.email_verified == true &&
+        request.auth.token.email.lower() == 'burgoterence@gmail.com';
     }
 
     function isValidRequestId(id) {
@@ -51,13 +47,41 @@ service cloud.firestore {
       );
     }
 
+    function isValidLabStringList(items, maxSize) {
+      return items is list &&
+        items.size() <= maxSize &&
+        (items.size() < 1 || (items[0] is string && items[0].size() <= 140)) &&
+        (items.size() < 2 || (items[1] is string && items[1].size() <= 140)) &&
+        (items.size() < 3 || (items[2] is string && items[2].size() <= 140)) &&
+        (items.size() < 4 || (items[3] is string && items[3].size() <= 140)) &&
+        (items.size() < 5 || (items[4] is string && items[4].size() <= 140)) &&
+        (items.size() < 6 || (items[5] is string && items[5].size() <= 140)) &&
+        (items.size() < 7 || (items[6] is string && items[6].size() <= 140)) &&
+        (items.size() < 8 || (items[7] is string && items[7].size() <= 140)) &&
+        (items.size() < 9 || (items[8] is string && items[8].size() <= 140)) &&
+        (items.size() < 10 || (items[9] is string && items[9].size() <= 140)) &&
+        (items.size() < 11 || (items[10] is string && items[10].size() <= 140)) &&
+        (items.size() < 12 || (items[11] is string && items[11].size() <= 140)) &&
+        (items.size() < 13 || (items[12] is string && items[12].size() <= 140)) &&
+        (items.size() < 14 || (items[13] is string && items[13].size() <= 140)) &&
+        (items.size() < 15 || (items[14] is string && items[14].size() <= 140)) &&
+        (items.size() < 16 || (items[15] is string && items[15].size() <= 140)) &&
+        (items.size() < 17 || (items[16] is string && items[16].size() <= 140)) &&
+        (items.size() < 18 || (items[17] is string && items[17].size() <= 140)) &&
+        (items.size() < 19 || (items[18] is string && items[18].size() <= 140)) &&
+        (items.size() < 20 || (items[19] is string && items[19].size() <= 140)) &&
+        (items.size() < 21 || (items[20] is string && items[20].size() <= 140)) &&
+        (items.size() < 22 || (items[21] is string && items[21].size() <= 140)) &&
+        (items.size() < 23 || (items[22] is string && items[22].size() <= 140)) &&
+        (items.size() < 24 || (items[23] is string && items[23].size() <= 140)) &&
+        (items.size() < 25 || (items[24] is string && items[24].size() <= 140));
+    }
+
     function isValidLabRequest(l) {
       return l is map &&
         l.keys().hasAll(['selectedLabs']) &&
         l.keys().hasOnly(['selectedLabs']) &&
-        l.selectedLabs is list &&
-        l.selectedLabs.size() <= 25 &&
-        (l.selectedLabs.size() == 0 || l.selectedLabs[0] is string);
+        isValidLabStringList(l.selectedLabs, 25);
     }
 
     function isValidPrenatal(p) {
@@ -67,9 +91,7 @@ service cloud.firestore {
         p.trimester in ['first', 'second', 'third'] &&
         p.lmpDate is string && p.lmpDate.size() <= 20 &&
         p.aog is string && p.aog.size() <= 60 &&
-        p.selectedLabs is list &&
-        p.selectedLabs.size() <= 20 &&
-        (p.selectedLabs.size() == 0 || p.selectedLabs[0] is string);
+        isValidLabStringList(p.selectedLabs, 20);
     }
 
     function isValidDoctorData(d) {
@@ -114,6 +136,10 @@ service cloud.firestore {
       return isValidDoctorData(d) &&
         d.physicianName == '' &&
         d.prcLicenseNumber == '' &&
+        d.findingsOrAssessment == '' &&
+        d.recommendationsOrRemarks == '' &&
+        d.restDaysOrClearance == '' &&
+        d.typedSignature == '' &&
         d.issuedAt == '';
     }
 
@@ -124,6 +150,55 @@ service cloud.firestore {
         m.fileName is string && m.fileName.size() >= 1 && m.fileName.size() <= 200 &&
         m.mimeType is string && m.mimeType.size() >= 3 && m.mimeType.size() <= 80 &&
         m.uploadedAt is string && m.uploadedAt.size() <= 40;
+    }
+
+    function isValidPaymentVerificationFlags(flags) {
+      return flags is list &&
+        flags.size() <= 8 &&
+        (flags.size() < 1 || (flags[0] is string && flags[0].size() <= 200)) &&
+        (flags.size() < 2 || (flags[1] is string && flags[1].size() <= 200)) &&
+        (flags.size() < 3 || (flags[2] is string && flags[2].size() <= 200)) &&
+        (flags.size() < 4 || (flags[3] is string && flags[3].size() <= 200)) &&
+        (flags.size() < 5 || (flags[4] is string && flags[4].size() <= 200)) &&
+        (flags.size() < 6 || (flags[5] is string && flags[5].size() <= 200)) &&
+        (flags.size() < 7 || (flags[6] is string && flags[6].size() <= 200)) &&
+        (flags.size() < 8 || (flags[7] is string && flags[7].size() <= 200));
+    }
+
+    function isValidPaymentVerification(v) {
+      return v is map &&
+        v.keys().hasAll(['status', 'summary', 'checkedAt']) &&
+        v.keys().hasOnly([
+          'status',
+          'summary',
+          'checkedAt',
+          'extractedAmount',
+          'extractedReference',
+          'extractedRecipient',
+          'extractedDateTime',
+          'flags',
+          'verifiedBy'
+        ]) &&
+        v.status in ['unverified', 'ai_verified', 'ai_flagged', 'bank_verified', 'manual_verified'] &&
+        v.summary is string && v.summary.size() <= 400 &&
+        v.checkedAt is string && v.checkedAt.size() <= 40 &&
+        (!('extractedAmount' in v) || (v.extractedAmount is number && v.extractedAmount >= 0)) &&
+        (!('extractedReference' in v) || (v.extractedReference is string && v.extractedReference.size() <= 80)) &&
+        (!('extractedRecipient' in v) || (v.extractedRecipient is string && v.extractedRecipient.size() <= 140)) &&
+        (!('extractedDateTime' in v) || (v.extractedDateTime is string && v.extractedDateTime.size() <= 80)) &&
+        (!('flags' in v) || isValidPaymentVerificationFlags(v.flags)) &&
+        (!('verifiedBy' in v) || (v.verifiedBy is string && v.verifiedBy.size() <= 80));
+    }
+
+    function isValidUsedPaymentRef(normalizedRef, data) {
+      return normalizedRef is string &&
+        normalizedRef.matches('^[A-Z0-9]{6,64}$') &&
+        data.keys().hasAll(['normalizedRef', 'requestId', 'paymentApp', 'createdAtServer']) &&
+        data.keys().hasOnly(['normalizedRef', 'requestId', 'paymentApp', 'createdAtServer']) &&
+        data.normalizedRef == normalizedRef &&
+        isValidRequestId(data.requestId) &&
+        data.paymentApp in ['GCash', 'Maya', 'Bank Transfer (QR Ph)'] &&
+        data.createdAtServer is timestamp;
     }
 
     function isValidMedNoteRequestBase(requestId, data) {
@@ -164,6 +239,8 @@ service cloud.firestore {
           'prenatal',
           'paymentApp',
           'paymentReferenceNumber',
+          'paymentReceiptMeta',
+          'paymentVerification',
           'privacyConsentAccepted',
           'status',
           'doctorData',
@@ -188,6 +265,8 @@ service cloud.firestore {
         (!('labRequest' in data) || isValidLabRequest(data.labRequest)) &&
         (!('labResultFileMeta' in data) || isValidUploadedFileMeta(data.labResultFileMeta)) &&
         (!('prenatal' in data) || isValidPrenatal(data.prenatal)) &&
+        (!('paymentReceiptMeta' in data) || isValidUploadedFileMeta(data.paymentReceiptMeta)) &&
+        (!('paymentVerification' in data) || isValidPaymentVerification(data.paymentVerification)) &&
         (!('doctorData' in data) || isValidDoctorData(data.doctorData)) &&
         (!('uploadedFileMeta' in data) || isValidUploadedFileMeta(data.uploadedFileMeta));
     }
@@ -197,8 +276,19 @@ service cloud.firestore {
         data.status == 'Pending Review' &&
         data.createdAtServer == request.time &&
         data.updatedAt == request.time &&
+        data.paymentReferenceNumber.matches('^[A-Z0-9]{8,64}$') &&
+        !exists(/databases/$(database)/documents/used_payment_refs/$(data.paymentReferenceNumber)) &&
+        existsAfter(/databases/$(database)/documents/used_payment_refs/$(data.paymentReferenceNumber)) &&
+        getAfter(/databases/$(database)/documents/used_payment_refs/$(data.paymentReferenceNumber)).data.requestId == requestId &&
         !('uploadedFileMeta' in data) &&
         (!('doctorData' in data) || isUnissuedDoctorData(data.doctorData)) &&
+        (!('paymentVerification' in data) || (
+          data.paymentVerification.status == 'unverified' &&
+          !('verifiedBy' in data.paymentVerification)
+        )) &&
+        (!('paymentReceiptMeta' in data) ||
+          existsAfter(/databases/$(database)/documents/payment_receipts/$(requestId))
+        ) &&
         (!('labResultFileMeta' in data) || (
           data.serviceId == 'lab_interpretation' &&
           existsAfter(/databases/$(database)/documents/patient_uploads/$(requestId))
@@ -264,7 +354,13 @@ service cloud.firestore {
         data.updatedAt == request.time &&
         !('uploadedFileMeta' in data) &&
         (!('doctorData' in data) || isUnissuedDoctorData(data.doctorData)) &&
-        existsAfter(/databases/$(database)/documents/requests/$(requestId));
+        !exists(/databases/$(database)/documents/requests/$(requestId)) &&
+        existsAfter(/databases/$(database)/documents/requests/$(requestId)) &&
+        getAfter(/databases/$(database)/documents/requests/$(requestId)).data.fullName == data.fullName &&
+        getAfter(/databases/$(database)/documents/requests/$(requestId)).data.ageSex == data.ageSex &&
+        getAfter(/databases/$(database)/documents/requests/$(requestId)).data.serviceId == data.serviceId &&
+        getAfter(/databases/$(database)/documents/requests/$(requestId)).data.fee == data.fee &&
+        getAfter(/databases/$(database)/documents/requests/$(requestId)).data.clinicalNotes == data.clinicalNotes;
     }
 
     function isValidSignedDocumentFile(requestId, data) {
@@ -299,11 +395,11 @@ service cloud.firestore {
 
     function isValidFileChunk(requestId, chunkId, data) {
       return isValidRequestId(requestId) &&
-        chunkId.matches('^[0-9]{1,2}$') &&
         data.keys().hasAll(['requestId', 'index', 'data', 'updatedAt']) &&
         data.keys().hasOnly(['requestId', 'index', 'data', 'updatedAt']) &&
         data.requestId == requestId &&
         data.index is int && data.index >= 0 && data.index < 12 &&
+        chunkId == string(data.index) &&
         data.data is string && data.data.size() >= 1 && data.data.size() <= 800000 &&
         data.updatedAt == request.time;
     }
@@ -336,6 +432,7 @@ service cloud.firestore {
           'prenatal',
           'doctorData',
           'uploadedFileMeta',
+          'paymentVerification',
           'updatedAt'
         ]);
 
@@ -407,6 +504,7 @@ service cloud.firestore {
 
       allow create: if isValidSignedDocumentFile(requestId, incoming()) && (
         isAdmin() || (
+          !exists(/databases/$(database)/documents/requests/$(requestId)) &&
           existsAfter(/databases/$(database)/documents/requests/$(requestId)) &&
           getAfter(/databases/$(database)/documents/requests/$(requestId)).data.serviceId == 'lab_interpretation'
         )
@@ -420,8 +518,12 @@ service cloud.firestore {
         allow get, list: if isAdmin();
         allow create: if isValidFileChunk(requestId, chunkId, incoming()) && (
           isAdmin() || (
+            !exists(/databases/$(database)/documents/requests/$(requestId)) &&
             existsAfter(/databases/$(database)/documents/requests/$(requestId)) &&
-            getAfter(/databases/$(database)/documents/requests/$(requestId)).data.serviceId == 'lab_interpretation'
+            getAfter(/databases/$(database)/documents/requests/$(requestId)).data.serviceId == 'lab_interpretation' &&
+            existsAfter(/databases/$(database)/documents/patient_uploads/$(requestId)) &&
+            'chunkCount' in getAfter(/databases/$(database)/documents/patient_uploads/$(requestId)).data &&
+            incoming().index < getAfter(/databases/$(database)/documents/patient_uploads/$(requestId)).data.chunkCount
           )
         );
         allow update: if false;
@@ -429,10 +531,65 @@ service cloud.firestore {
       }
     }
 
-    // 5. Clinic admins allowlist
-    match /admins/{uid} {
-      allow get: if isSignedIn() && (request.auth.uid == uid || isAdmin());
-      allow list, create, update, delete: if false;
+    // 5. Patient-uploaded payment receipt screenshots / PDFs (strictly admin-only read/update/delete)
+    match /payment_receipts/{requestId} {
+      allow get, list: if isAdmin();
+
+      allow create: if isValidSignedDocumentFile(requestId, incoming()) && (
+        isAdmin() || (
+          !exists(/databases/$(database)/documents/payment_receipts/$(requestId)) &&
+          !exists(/databases/$(database)/documents/requests/$(requestId)) &&
+          existsAfter(/databases/$(database)/documents/requests/$(requestId))
+        )
+      );
+
+      allow update: if isAdmin() &&
+        isValidSignedDocumentFile(requestId, incoming());
+      allow delete: if isValidRequestId(requestId) && isAdmin();
+
+      // Chunked slices for patient payment receipts up to 5 MB
+      match /chunks/{chunkId} {
+        allow get, list: if isAdmin();
+        allow create: if isValidFileChunk(requestId, chunkId, incoming()) && (
+          isAdmin() || (
+            !exists(/databases/$(database)/documents/requests/$(requestId)) &&
+            existsAfter(/databases/$(database)/documents/requests/$(requestId)) &&
+            existsAfter(/databases/$(database)/documents/payment_receipts/$(requestId)) &&
+            'chunkCount' in getAfter(/databases/$(database)/documents/payment_receipts/$(requestId)).data &&
+            incoming().index < getAfter(/databases/$(database)/documents/payment_receipts/$(requestId)).data.chunkCount
+          )
+        );
+        allow update: if isAdmin() &&
+          isValidFileChunk(requestId, chunkId, incoming());
+        allow delete: if isValidRequestId(requestId) && isAdmin();
+      }
+    }
+
+    // 6. Atomic duplicate-payment-reference lock (never readable by patients to prevent probing)
+    match /used_payment_refs/{normalizedRef} {
+      allow read: if isAdmin();
+
+      allow create: if !exists(/databases/$(database)/documents/used_payment_refs/$(normalizedRef)) &&
+        isValidUsedPaymentRef(normalizedRef, incoming()) &&
+        incoming().createdAtServer == request.time && (
+          isAdmin() || (
+            !exists(/databases/$(database)/documents/requests/$(incoming().requestId)) &&
+            existsAfter(/databases/$(database)/documents/requests/$(incoming().requestId))
+          )
+        );
+
+      allow update: if isAdmin() &&
+        isValidUsedPaymentRef(normalizedRef, incoming()) &&
+        incoming().normalizedRef == existing().normalizedRef &&
+        incoming().createdAtServer == existing().createdAtServer;
+
+      allow delete: if isAdmin();
+    }
+
+    // 7. Confirmed bank/e-wallet credits populated by Gmail Auto-Matcher Apps Script (IAM)
+    match /verified_credits/{normalizedRef} {
+      allow get, list: if isAdmin();
+      allow write: if false;
     }
   }
 }

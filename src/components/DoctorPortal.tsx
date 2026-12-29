@@ -62,6 +62,7 @@ import {
 import { prepareSignedCertificateFile } from '../utils/fileCompression';
 import { downloadDataUrlFile, downloadDocumentPdf } from '../utils/pdfDownload';
 import { DocumentSheet } from './DocumentSheet';
+import { getPaymentBadgeMeta, PaymentVerificationPanel } from './PaymentVerificationPanel';
 import { SignaturePad } from './SignaturePad';
 
 interface DoctorPortalProps {
@@ -1130,7 +1131,7 @@ export function DoctorPortal({
                           </span>
                         </div>
 
-                        <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] text-slate-500 font-mono-tabular">
+                        <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[10px] text-slate-500 font-mono-tabular">
                           <span>{req.paymentApp}</span>
                           <span aria-hidden="true">·</span>
                           <span className="truncate max-w-[140px]">
@@ -1139,6 +1140,18 @@ export function DoctorPortal({
                           <span aria-hidden="true">·</span>
                           <span>{formatShortDateTime(req.createdAt)}</span>
                         </div>
+                        {(() => {
+                          const payBadge = getPaymentBadgeMeta(req.paymentVerification?.status);
+                          return (
+                            <div className="mt-1.5">
+                              <span
+                                className={`inline-block rounded-full border px-2 py-0.5 text-[9.5px] font-semibold ${payBadge.classes}`}
+                              >
+                                {payBadge.label}
+                              </span>
+                            </div>
+                          );
+                        })()}
                       </button>
                     </li>
                   );
@@ -1267,25 +1280,8 @@ export function DoctorPortal({
                   )}
                 </div>
 
-                {/* Patient Payment & Clinical Intake Reference */}
-                <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 text-xs space-y-2">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="font-semibold text-[#181d25]">
-                      Payment Verification:{' '}
-                      <span className="font-mono-tabular text-[#d92140]">
-                        {formatPhp(selectedRequest.fee)}
-                      </span>{' '}
-                      via {selectedRequest.paymentApp}
-                    </span>
-                    <span className="font-mono-tabular font-semibold text-[#181d25]">
-                      Ref #: {selectedRequest.paymentReferenceNumber}
-                    </span>
-                  </div>
-                  <div className="border-t border-slate-200 pt-2 text-slate-700">
-                    <span className="font-semibold text-[#181d25]">Patient Notes: </span>
-                    <span className="whitespace-pre-line">{selectedRequest.clinicalNotes}</span>
-                  </div>
-                </div>
+                {/* Patient Payment Verification, Receipt Viewer & Clinical Intake Reference */}
+                <PaymentVerificationPanel request={selectedRequest} />
 
                 {/* Patient-Uploaded Lab Result Viewer (Admin-only, for Lab Result Interpretation) */}
                 {selectedRequest.serviceId === 'lab_interpretation' &&

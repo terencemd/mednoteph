@@ -10,6 +10,7 @@ import {
   orderBy,
   query,
   serverTimestamp,
+  updateDoc,
   writeBatch,
   type Unsubscribe,
   type WriteBatch,
@@ -19,20 +20,26 @@ import type {
   DoctorIssuanceData,
   LabRequestDetails,
   MedNoteRequest,
+  PaymentVerificationData,
   PrenatalDetails,
   UploadedFileMeta,
   UploadedSignedDocument,
+  VerifiedBankCredit,
 } from '../types/mednote';
 import {
   MAX_CHUNK_COUNT,
   MAX_SINGLE_DOC_DATA_URL_CHARS,
   splitDataUrlIntoChunks,
 } from '../utils/fileCompression';
+import { normalizePaymentReference } from '../utils/paymentVerification';
 
 const REQUESTS_COLLECTION = 'requests';
 const RELEASES_COLLECTION = 'patient_releases';
 const FILES_COLLECTION = 'request_files';
 const PATIENT_UPLOADS_COLLECTION = 'patient_uploads';
+const PAYMENT_RECEIPTS_COLLECTION = 'payment_receipts';
+const USED_REFS_COLLECTION = 'used_payment_refs';
+const VERIFIED_CREDITS_COLLECTION = 'verified_credits';
 const CHUNKS_SUBCOLLECTION = 'chunks';
 
 function clampString(val: string | undefined, max: number): string {
@@ -191,12 +198,57 @@ async function readStoredBinaryFile(
   };
 }
 
+function sanitizePaymentVerification(
+  verification?: PaymentVerificationData
+): PaymentVerificationData | undefined {
+  if (!verification) return undefined;
+  const allowedStatuses = new Set([
+    'unverified',
+    'ai_verified',
+    'ai_flagged',
+    'bank_verified',
+    'manual_verified',
+  ]);
+  const status = allowedStatuses.has(verification.status)
+    ? verification.status
+    : 'unverified';
+  const result: PaymentVerificationData = {
+    status,
+    summary: clampString(verification.summary, 400),
+    checkedAt: clampString(verification.checkedAt, 40) || new Date().toISOString(),
+  };
+  if (typeof verification.extractedAmount === 'number' && !Number.isNaN(verification.extractedAmount)) {
+    result.extractedAmount = verification.extractedAmount;
+  }
+  if (verification.extractedReference) {
+    result.extractedReference = clampString(verification.extractedReference, 80);
+  }
+  if (verification.extractedRecipient) {
+    result.extractedRecipient = clampString(verification.extractedRecipient, 140);
+  }
+  if (verification.extractedDateTime) {
+    result.extractedDateTime = clampString(verification.extractedDateTime, 80);
+  }
+  if (Array.isArray(verification.flags) && verification.flags.length > 0) {
+    result.flags = verification.flags.slice(0, 8).map((f) => clampString(String(f), 200));
+  }
+  if (verification.verifiedBy) {
+    result.verifiedBy = clampString(verification.verifiedBy, 80);
+  }
+  return result;
+}
+
 function buildRequestDocPayload(req: MedNoteRequest, includeServerCreateTime: boolean) {
   const labRequest = sanitizeLabRequest(req.labRequest);
   const labResultFileMeta = extractUploadedFileMeta(
     req.patientLabResultFile,
     req.labResultFileMeta
   );
+  const paymentReceiptMeta = extractUploadedFileMeta(
+    req.paymentReceiptFile,
+    req.paymentReceiptMeta
+  );
+  const paymentVerification = sanitizePaymentVerification(req.paymentVerification);
   const prenatal = sanitizePrenatal(req.prenatal);
   const doctorData = sanitizeDoctorData(req.doctorData);
   const uploadedFileMeta = extractUploadedFileMeta(
@@ -230,6 +282,12 @@ function buildRequestDocPayload(req: MedNoteRequest, includeServerCreateTime: bo
   }
   if (labResultFileMeta) {
     payload.labResultFileMeta = labResultFileMeta;
+  }
+  if (paymentReceiptMeta) {
+    payload.paymentReceiptMeta = paymentReceiptMeta;
+  }
+  if (paymentVerification) {
+    payload.paymentVerification = paymentVerification;
   }
   if (prenatal) {
     payload.prenatal = prenatal;
@@ -309,6 +367,8 @@ function mapDocToMedNoteRequest(data: Record<string, unknown>): MedNoteRequest {
     prenatal: data.prenatal as PrenatalDetails | undefined,
     paymentApp: (data.paymentApp as MedNoteRequest['paymentApp']) ?? 'GCash',
     paymentReferenceNumber: String(data.paymentReferenceNumber ?? ''),
+    paymentReceiptMeta: data.paymentReceiptMeta as UploadedFileMeta | undefined,
+    paymentVerification: data.paymentVerification as PaymentVerificationData | undefined,
     privacyConsentAccepted: Boolean(data.privacyConsentAccepted ?? true),
     status: (data.status as MedNoteRequest['status']) ?? 'Pending Review',
     doctorData: data.doctorData as DoctorIssuanceData | undefined,
@@ -317,11 +377,26 @@ function mapDocToMedNoteRequest(data: Record<string, unknown>): MedNoteRequest {
 }
 
 /**
+ * Custom error thrown when a patient tries to reuse an already-submitted payment reference.
+ */
+export class DuplicatePaymentReferenceError extends Error {
+  constructor() {
+    super(
+      'This payment reference number has already been used for another request. Please double-check your receipt or submit a new payment.'
+    );
+    this.name = 'DuplicatePaymentReferenceError';
+  }
+}
+
+/**
  * Patient submission: writes /requests/{id}, /patient_releases/{id},
- * and (when provided for Lab Result Interpretation) /patient_uploads/{id} (+ chunks) atomically.
+ * /used_payment_refs/{normalizedRef} (atomic duplicate-ref lock),
+ * /payment_receipts/{id} (+ chunks), and (when provided for Lab Result Interpretation)
+ * /patient_uploads/{id} (+ chunks) atomically.
  */
 export async function submitPatientRequestToCloud(req: MedNoteRequest): Promise<void> {
   const path = `${REQUESTS_COLLECTION}/${req.id}`;
+  const normalizedRef = normalizePaymentReference(req.paymentReferenceNumber);
   try {
     const batch = writeBatch(db);
     const reqRef = doc(db, REQUESTS_COLLECTION, req.id);
@@ -329,6 +404,32 @@ export async function submitPatientRequestToCloud(req: MedNoteRequest): Promise<
 
     batch.set(reqRef, buildRequestDocPayload(req, true));
     batch.set(relRef, buildReleaseDocPayload(req, true));
+
+    if (normalizedRef.length >= 6 && normalizedRef.length <= 64) {
+      const usedRefDoc = doc(db, USED_REFS_COLLECTION, normalizedRef);
+      batch.set(usedRefDoc, {
+        normalizedRef,
+        requestId: clampString(req.id, 32),
+        paymentApp: req.paymentApp,
+        createdAtServer: serverTimestamp(),
+      });
+    }
+
+    if (req.paymentReceiptFile) {
+      const receiptMeta = extractUploadedFileMeta(
+        req.paymentReceiptFile,
+        req.paymentReceiptMeta
+      );
+      if (receiptMeta) {
+        stageBinaryFileWrite(
+          batch,
+          PAYMENT_RECEIPTS_COLLECTION,
+          req.id,
+          receiptMeta,
+          req.paymentReceiptFile.dataUrl
+        );
+      }
+    }
 
     if (req.serviceId === 'lab_interpretation' && req.patientLabResultFile) {
       const meta = extractUploadedFileMeta(req.patientLabResultFile, req.labResultFileMeta);
@@ -345,6 +446,14 @@ export async function submitPatientRequestToCloud(req: MedNoteRequest): Promise<
 
     await batch.commit();
   } catch (error) {
+    const code = (error as { code?: string })?.code ?? '';
+    const msg = error instanceof Error ? error.message.toLowerCase() : '';
+    if (
+      (code === 'permission-denied' || msg.includes('permission') || msg.includes('already exists')) &&
+      normalizedRef.length >= 6
+    ) {
+      throw new DuplicatePaymentReferenceError();
+    }
     handleFirestoreError(error, OperationType.CREATE, path);
   }
 }
@@ -374,6 +483,66 @@ export async function fetchPatientLabResultFile(
     return await readStoredBinaryFile(PATIENT_UPLOADS_COLLECTION, requestId, 'lab-result.pdf');
   } catch (error) {
     handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+/**
+ * Admin-only: fetches a patient-uploaded payment receipt screenshot/PDF (reassembling chunks if needed).
+ */
+export async function fetchPaymentReceiptFile(
+  requestId: string
+): Promise<UploadedSignedDocument | null> {
+  const path = `${PAYMENT_RECEIPTS_COLLECTION}/${requestId}`;
+  try {
+    return await readStoredBinaryFile(PAYMENT_RECEIPTS_COLLECTION, requestId, 'payment-receipt.jpg');
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+/**
+ * Admin-only: looks up a confirmed incoming bank/GCash email credit by payment reference number.
+ */
+export async function lookupVerifiedBankCredit(
+  paymentReferenceNumber: string
+): Promise<VerifiedBankCredit | null> {
+  const normalized = normalizePaymentReference(paymentReferenceNumber);
+  if (normalized.length < 6) return null;
+  const path = `${VERIFIED_CREDITS_COLLECTION}/${normalized}`;
+  try {
+    const snap = await getDoc(doc(db, VERIFIED_CREDITS_COLLECTION, normalized));
+    if (!snap.exists()) return null;
+    const data = snap.data();
+    return {
+      normalizedRef: String(data.normalizedRef ?? normalized),
+      rawRef: String(data.rawRef ?? normalized),
+      amount: Number(data.amount ?? 0),
+      source: String(data.source ?? 'Bank / E-Wallet Email'),
+      receivedAt: String(data.receivedAt ?? ''),
+      emailSubject: data.emailSubject ? String(data.emailSubject) : undefined,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+/**
+ * Admin-only: updates the paymentVerification object on /requests/{id}.
+ */
+export async function updateRequestPaymentVerification(
+  requestId: string,
+  verification: PaymentVerificationData
+): Promise<void> {
+  const path = `${REQUESTS_COLLECTION}/${requestId}`;
+  try {
+    const safe = sanitizePaymentVerification(verification);
+    if (!safe) return;
+    await updateDoc(doc(db, REQUESTS_COLLECTION, requestId), {
+      paymentVerification: safe,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
 
@@ -580,7 +749,8 @@ export async function createDoctorRecordsBatch(records: MedNoteRequest[]): Promi
 
 /**
  * Admin permanent purge: deletes /requests/{id}, /patient_releases/{id},
- * /request_files/{id} (+ chunks), and /patient_uploads/{id} (+ chunks).
+ * /request_files/{id} (+ chunks), /patient_uploads/{id} (+ chunks),
+ * and /payment_receipts/{id} (+ chunks).
  */
 export async function deleteDoctorRequestFromCloud(requestId: string): Promise<void> {
   const path = `${REQUESTS_COLLECTION}/${requestId}`;
@@ -588,10 +758,12 @@ export async function deleteDoctorRequestFromCloud(requestId: string): Promise<v
     const batch = writeBatch(db);
     await stageDeleteFileChunks(batch, FILES_COLLECTION, requestId);
     await stageDeleteFileChunks(batch, PATIENT_UPLOADS_COLLECTION, requestId);
+    await stageDeleteFileChunks(batch, PAYMENT_RECEIPTS_COLLECTION, requestId);
     batch.delete(doc(db, REQUESTS_COLLECTION, requestId));
     batch.delete(doc(db, RELEASES_COLLECTION, requestId));
     batch.delete(doc(db, FILES_COLLECTION, requestId));
     batch.delete(doc(db, PATIENT_UPLOADS_COLLECTION, requestId));
+    batch.delete(doc(db, PAYMENT_RECEIPTS_COLLECTION, requestId));
     await batch.commit();
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
