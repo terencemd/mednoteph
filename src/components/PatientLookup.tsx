@@ -1,17 +1,19 @@
-import { useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
   ExternalLink,
   FileCheck,
   FileDown,
   FileText,
   Loader2,
+  Mail,
   Printer,
   Search,
   Share2,
 } from 'lucide-react';
 import { formatFirebaseQuotaOrPermissionMessage } from '../firebase';
 import {
-  lookupPatientReleaseById,
+  lookupPatientReleaseByIdAndEmail,
+  lookupPatientReleaseByKey,
   refreshLocalRequestsFromCloud,
 } from '../services/mednoteFirestore';
 import type { MedNoteRequest } from '../types/mednote';
@@ -28,6 +30,8 @@ import { DocumentSheet } from './DocumentSheet';
 
 interface PatientLookupProps {
   requests: MedNoteRequest[];
+  initialRef?: string;
+  initialKey?: string;
   onStartNewRequest: () => void;
   onSyncLocalRequests?: (updated: MedNoteRequest[]) => void;
 }
@@ -36,11 +40,14 @@ const REFERENCE_ID_PATTERN = /^[A-Za-z0-9_-]{4,32}$/;
 
 export function PatientLookup({
   requests,
+  initialRef = '',
+  initialKey = '',
   onStartNewRequest,
   onSyncLocalRequests,
 }: PatientLookupProps) {
-  const [query, setQuery] = useState('');
-  const [submittedQuery, setSubmittedQuery] = useState('');
+  const [query, setQuery] = useState(initialRef);
+  const [lookupEmail, setLookupEmail] = useState('');
+  const [submittedQuery, setSubmittedQuery] = useState(initialRef);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [cloudResults, setCloudResults] = useState<MedNoteRequest[]>([]);
   const [isSearching, setIsSearching] = useState(false);
@@ -49,6 +56,39 @@ export function PatientLookup({
   const [searchError, setSearchError] = useState('');
 
   const supportsFileShare = useMemo(() => canShareFiles(), []);
+
+  // Auto-load document when opened via a one-tap magic link (?ref=MN-48K9P2&key=...)
+  useEffect(() => {
+    if (!initialKey || !/^[a-f0-9]{32,64}$/.test(initialKey)) return;
+    let cancelled = false;
+    setIsSearching(true);
+    setSearchError('');
+    lookupPatientReleaseByKey(initialKey)
+      .then((remote) => {
+        if (cancelled) return;
+        if (remote) {
+          setCloudResults([remote]);
+          setQuery(remote.id);
+          setSubmittedQuery(remote.id);
+          setSelectedId(remote.id);
+        } else if (initialRef) {
+          setSubmittedQuery(initialRef);
+        }
+      })
+      .catch((error) => {
+        if (!cancelled) {
+          setSearchError(formatFirebaseQuotaOrPermissionMessage(error));
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setIsSearching(false);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [initialKey, initialRef]);
 
   const matches = useMemo(() => {
     const q = submittedQuery.trim().toLowerCase();
@@ -86,6 +126,7 @@ export function PatientLookup({
   const handleSearch = async (e: FormEvent) => {
     e.preventDefault();
     const cleaned = query.trim();
+    const cleanedEmail = lookupEmail.trim().toLowerCase();
     setSubmittedQuery(cleaned);
     setSelectedId(null);
     setSearchError('');
@@ -99,9 +140,9 @@ export function PatientLookup({
     try {
       const nextCloudResults: MedNoteRequest[] = [];
 
-      // Exact Reference ID lookup across devices (e.g., MN-48291 or just 48291)
-      if (REFERENCE_ID_PATTERN.test(cleaned)) {
-        const remote = await lookupPatientReleaseById(cleaned);
+      // Cross-device lookup verified by Reference ID + patient email (RA 10173 privacy protection)
+      if (REFERENCE_ID_PATTERN.test(cleaned) && cleanedEmail.includes('@')) {
+        const remote = await lookupPatientReleaseByIdAndEmail(cleaned, cleanedEmail);
         if (remote) {
           nextCloudResults.push(remote);
         }
@@ -209,14 +250,14 @@ export function PatientLookup({
             Download Your Certificate or Request
           </h2>
           <p className="mt-1 text-xs sm:text-sm text-slate-600">
-            Enter your reference number (e.g.,{' '}
-            <span className="font-mono-tabular font-medium text-[#181d25]">MN-48291</span> or just{' '}
-            <span className="font-mono-tabular font-medium text-[#181d25]">48291</span>) to check live status and download your PDF on any phone or computer.
+            Enter your reference code (e.g.,{' '}
+            <span className="font-mono-tabular font-medium text-[#181d25]">MN-48K9P2</span> or{' '}
+            <span className="font-mono-tabular font-medium text-[#181d25]">48K9P2</span>) and the email address you used when submitting to securely download your PDF on any device.
           </p>
         </div>
 
-        <form onSubmit={handleSearch} className="flex flex-col gap-2.5 sm:flex-row">
-          <div className="relative flex-1">
+        <form onSubmit={handleSearch} className="grid grid-cols-1 gap-2.5 sm:grid-cols-[1fr_1fr_auto]">
+          <div className="relative">
             <Search
               className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"
               aria-hidden="true"
@@ -225,8 +266,22 @@ export function PatientLookup({
               type="text"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Enter MN-48291, 48291, or full name"
+              placeholder="Reference ID (e.g. MN-48K9P2)"
               aria-label="Reference number or full name"
+              className="w-full min-h-[46px] rounded-xl border border-slate-200 bg-white pl-10 pr-4 py-2.5 text-sm text-[#181d25] placeholder:text-slate-400 transition-colors focus:border-[#d92140] focus:outline-none focus:ring-2 focus:ring-[#d92140]/20"
+            />
+          </div>
+          <div className="relative">
+            <Mail
+              className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"
+              aria-hidden="true"
+            />
+            <input
+              type="email"
+              value={lookupEmail}
+              onChange={(e) => setLookupEmail(e.target.value)}
+              placeholder="Email used on request"
+              aria-label="Email address for verification"
               className="w-full min-h-[46px] rounded-xl border border-slate-200 bg-white pl-10 pr-4 py-2.5 text-sm text-[#181d25] placeholder:text-slate-400 transition-colors focus:border-[#d92140] focus:outline-none focus:ring-2 focus:ring-[#d92140]/20"
             />
           </div>
@@ -271,8 +326,8 @@ export function PatientLookup({
               No matching request or certificate found
             </p>
             <p className="mx-auto max-w-md text-xs text-slate-600 leading-relaxed">
-              Double-check your reference code (
-              <span className="font-mono-tabular">MN-48291</span> or just the 5 digits). If you submitted on a different phone or browser, enter your Reference Number for privacy protection under RA 10173.
+              Double-check your Reference ID (e.g.{' '}
+              <span className="font-mono-tabular">MN-48K9P2</span>) and make sure you entered the same email address used when submitting (required for privacy protection under RA 10173), or open the direct download link sent to your email.
             </p>
             <button
               type="button"

@@ -9,6 +9,7 @@ import {
   FileText,
   FileUp,
   LayoutTemplate,
+  Link2,
   Loader2,
   LogOut,
   Mail,
@@ -53,7 +54,9 @@ import type {
   UploadedSignedDocument,
 } from '../types/mednote';
 import {
+  buildPatientDownloadUrl,
   buildReleaseEmail,
+  computeReleaseKey,
   formatPhp,
   formatShortDateTime,
   generateReferenceId,
@@ -285,9 +288,10 @@ export function DoctorPortal({
 
     let cancelled = false;
     const reqId = selectedRequest.id;
+    const fileDocId = selectedRequest.releaseKey ?? reqId;
     setLoadingFileId(reqId);
 
-    fetchRequestSignedFile(reqId)
+    fetchRequestSignedFile(fileDocId)
       .then((file) => {
         if (!cancelled && file) {
           setDraftUploadedDoc(file);
@@ -577,9 +581,17 @@ export function DoctorPortal({
     }
   };
 
+  const [copiedLink, setCopiedLink] = useState(false);
+
   const handleCopyReleaseEmail = async () => {
     if (!livePreviewRequest) return;
-    const text = buildReleaseEmail(livePreviewRequest);
+    const releaseKey =
+      livePreviewRequest.releaseKey ??
+      (await computeReleaseKey(
+        livePreviewRequest.id,
+        livePreviewRequest.email || 'walkin@clinic.local'
+      ));
+    const text = buildReleaseEmail({ ...livePreviewRequest, releaseKey });
     try {
       await navigator.clipboard.writeText(text);
     } catch {
@@ -587,6 +599,24 @@ export function DoctorPortal({
     }
     setCopiedEmail(true);
     setTimeout(() => setCopiedEmail(false), 2400);
+  };
+
+  const handleCopyDownloadLink = async () => {
+    if (!livePreviewRequest) return;
+    const releaseKey =
+      livePreviewRequest.releaseKey ??
+      (await computeReleaseKey(
+        livePreviewRequest.id,
+        livePreviewRequest.email || 'walkin@clinic.local'
+      ));
+    const url = buildPatientDownloadUrl(livePreviewRequest.id, releaseKey);
+    try {
+      await navigator.clipboard.writeText(url);
+    } catch {
+      // Fallback handled cleanly
+    }
+    setCopiedLink(true);
+    setTimeout(() => setCopiedLink(false), 2400);
   };
 
   const [isDownloadingPdf, setIsDownloadingPdf] = useState(false);
@@ -1711,6 +1741,24 @@ export function DoctorPortal({
                     >
                       <Printer className="h-4 w-4 text-slate-500" aria-hidden="true" />
                       <span>Print</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={handleCopyDownloadLink}
+                      className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3.5 py-2 text-xs font-medium text-emerald-900 transition-colors hover:bg-emerald-100/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#d92140]"
+                    >
+                      {copiedLink ? (
+                        <>
+                          <ClipboardCheck className="h-4 w-4 text-emerald-600" aria-hidden="true" />
+                          <span>Copied Direct Link</span>
+                        </>
+                      ) : (
+                        <>
+                          <Link2 className="h-4 w-4 text-emerald-700" aria-hidden="true" />
+                          <span>Copy Direct Link</span>
+                        </>
+                      )}
                     </button>
 
                     <button

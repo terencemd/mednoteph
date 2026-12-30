@@ -76,11 +76,22 @@ const createInitialLabRequest = (): LabRequestDetails => ({
 });
 
 export default function App() {
+  const initialMagicLink = (() => {
+    if (typeof window === 'undefined') return { ref: '', key: '' };
+    const params = new URLSearchParams(window.location.search);
+    return {
+      ref: (params.get('ref') ?? '').trim(),
+      key: (params.get('key') ?? '').trim().toLowerCase(),
+    };
+  })();
+
   const [localRequests, setLocalRequests] = useState<MedNoteRequest[]>(() => loadRequests());
   const [cloudRequests, setCloudRequests] = useState<MedNoteRequest[]>([]);
 
   const [activeView, setActiveView] = useState<'patient' | 'doctor'>('patient');
-  const [patientTab, setPatientTab] = useState<'request' | 'download'>('request');
+  const [patientTab, setPatientTab] = useState<'request' | 'download'>(
+    initialMagicLink.ref || initialMagicLink.key ? 'download' : 'request'
+  );
   const [isPortalUnlocked, setIsPortalUnlocked] = useState(false);
   const [isPinModalOpen, setIsPinModalOpen] = useState(false);
 
@@ -411,14 +422,15 @@ export default function App() {
         },
       };
 
-      await submitPatientRequestToCloud(newRequest);
+      const releaseKey = await submitPatientRequestToCloud(newRequest);
       const {
         patientLabResultFile: _omitLab,
         paymentReceiptFile: _omitReceipt,
-        ...slimRequest
+        ...slimBase
       } = newRequest;
       void _omitLab;
       void _omitReceipt;
+      const slimRequest: MedNoteRequest = { ...slimBase, releaseKey };
       setLocalRequests((prev) => [slimRequest, ...prev]);
       setSubmittedRequest(slimRequest);
       window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -520,7 +532,10 @@ export default function App() {
   };
 
   const handleDeleteRequest = async (id: string) => {
-    await deleteDoctorRequestFromCloud(id);
+    const match =
+      cloudRequests.find((item) => item.id === id) ??
+      localRequests.find((item) => item.id === id);
+    await deleteDoctorRequestFromCloud(id, match?.releaseKey);
     setLocalRequests((prev) => prev.filter((item) => item.id !== id));
     if (submittedRequest?.id === id) {
       setSubmittedRequest(null);
@@ -689,6 +704,8 @@ export default function App() {
               {patientTab === 'download' ? (
                 <PatientLookup
                   requests={localRequests}
+                  initialRef={initialMagicLink.ref}
+                  initialKey={initialMagicLink.key}
                   onStartNewRequest={() => setPatientTab('request')}
                   onSyncLocalRequests={setLocalRequests}
                 />

@@ -32,6 +32,7 @@ import {
   splitDataUrlIntoChunks,
 } from '../utils/fileCompression';
 import { normalizePaymentReference } from '../utils/paymentVerification';
+import { computeReleaseKey } from '../utils/dateAndId';
 
 const REQUESTS_COLLECTION = 'requests';
 const RELEASES_COLLECTION = 'patient_releases';
@@ -238,7 +239,23 @@ function sanitizePaymentVerification(
   return result;
 }
 
-function buildRequestDocPayload(req: MedNoteRequest, includeServerCreateTime: boolean) {
+const RELEASE_KEY_PATTERN = /^[a-f0-9]{32,64}$/;
+
+export async function resolveReleaseKey(
+  req: Pick<MedNoteRequest, 'id' | 'email' | 'releaseKey'>
+): Promise<string> {
+  if (req.releaseKey && RELEASE_KEY_PATTERN.test(req.releaseKey)) {
+    return req.releaseKey;
+  }
+  return computeReleaseKey(req.id, req.email || 'walkin@clinic.local');
+}
+
+function buildRequestDocPayload(
+  req: MedNoteRequest,
+  includeServerCreateTime: boolean,
+  isPatientCreate: boolean,
+  releaseKey: string
+) {
   const labRequest = sanitizeLabRequest(req.labRequest);
   const labResultFileMeta = extractUploadedFileMeta(
     req.patientLabResultFile,
@@ -256,12 +273,13 @@ function buildRequestDocPayload(req: MedNoteRequest, includeServerCreateTime: bo
     req.uploadedFileMeta
   );
 
-  const paymentRef = includeServerCreateTime
+  const paymentRef = isPatientCreate
     ? normalizePaymentReference(req.paymentReferenceNumber)
     : clampString(req.paymentReferenceNumber, 100);
 
   const payload: Record<string, unknown> = {
-    id: clampString(req.id, 64),
+    id: clampString(req.id, 32),
+    releaseKey,
     createdAt: clampString(req.createdAt, 40),
     updatedAt: serverTimestamp(),
     serviceId: req.serviceId,
@@ -290,23 +308,28 @@ function buildRequestDocPayload(req: MedNoteRequest, includeServerCreateTime: bo
   if (paymentReceiptMeta) {
     payload.paymentReceiptMeta = paymentReceiptMeta;
   }
-  if (!includeServerCreateTime && paymentVerification) {
+  if (!isPatientCreate && paymentVerification) {
     payload.paymentVerification = paymentVerification;
   }
   if (prenatal) {
     payload.prenatal = prenatal;
   }
-  if (!includeServerCreateTime && doctorData) {
+  if (!isPatientCreate && doctorData) {
     payload.doctorData = doctorData;
   }
-  if (!includeServerCreateTime && uploadedFileMeta) {
+  if (!isPatientCreate && uploadedFileMeta) {
     payload.uploadedFileMeta = uploadedFileMeta;
   }
 
   return payload;
 }
 
-function buildReleaseDocPayload(req: MedNoteRequest, includeServerCreateTime: boolean) {
+function buildReleaseDocPayload(
+  req: MedNoteRequest,
+  includeServerCreateTime: boolean,
+  isPatientCreate: boolean,
+  releaseKey: string
+) {
   const labRequest = sanitizeLabRequest(req.labRequest);
   const labResultFileMeta = extractUploadedFileMeta(
     req.patientLabResultFile,
@@ -320,7 +343,8 @@ function buildReleaseDocPayload(req: MedNoteRequest, includeServerCreateTime: bo
   );
 
   const payload: Record<string, unknown> = {
-    id: clampString(req.id, 64),
+    id: clampString(req.id, 32),
+    releaseKey,
     createdAt: clampString(req.createdAt, 40),
     updatedAt: serverTimestamp(),
     serviceId: req.serviceId,
@@ -344,10 +368,10 @@ function buildReleaseDocPayload(req: MedNoteRequest, includeServerCreateTime: bo
   if (prenatal) {
     payload.prenatal = prenatal;
   }
-  if (!includeServerCreateTime && doctorData) {
+  if (!isPatientCreate && doctorData) {
     payload.doctorData = doctorData;
   }
-  if (!includeServerCreateTime && uploadedFileMeta) {
+  if (!isPatientCreate && uploadedFileMeta) {
     payload.uploadedFileMeta = uploadedFileMeta;
   }
 
@@ -357,6 +381,7 @@ function buildReleaseDocPayload(req: MedNoteRequest, includeServerCreateTime: bo
 function mapDocToMedNoteRequest(data: Record<string, unknown>): MedNoteRequest {
   return {
     id: String(data.id ?? ''),
+    releaseKey: typeof data.releaseKey === 'string' ? data.releaseKey : undefined,
     createdAt: String(data.createdAt ?? ''),
     serviceId: (data.serviceId as MedNoteRequest['serviceId']) ?? 'medcert',
     serviceName: String(data.serviceName ?? ''),
@@ -398,22 +423,23 @@ export class DuplicatePaymentReferenceError extends Error {
  * /payment_receipts/{id} (+ chunks), and (when provided for Lab Result Interpretation)
  * /patient_uploads/{id} (+ chunks) atomically.
  */
-export async function submitPatientRequestToCloud(req: MedNoteRequest): Promise<void> {
+export async function submitPatientRequestToCloud(req: MedNoteRequest): Promise<string> {
   const path = `${REQUESTS_COLLECTION}/${req.id}`;
   const normalizedRef = normalizePaymentReference(req.paymentReferenceNumber);
   try {
+    const releaseKey = await resolveReleaseKey(req);
     const batch = writeBatch(db);
     const reqRef = doc(db, REQUESTS_COLLECTION, req.id);
-    const relRef = doc(db, RELEASES_COLLECTION, req.id);
+    const relRef = doc(db, RELEASES_COLLECTION, releaseKey);
 
-    batch.set(reqRef, buildRequestDocPayload(req, true));
-    batch.set(relRef, buildReleaseDocPayload(req, true));
+    batch.set(reqRef, buildRequestDocPayload(req, true, true, releaseKey));
+    batch.set(relRef, buildReleaseDocPayload(req, true, true, releaseKey));
 
     if (normalizedRef.length >= 8 && normalizedRef.length <= 64) {
       const usedRefDoc = doc(db, USED_REFS_COLLECTION, normalizedRef);
       batch.set(usedRefDoc, {
         normalizedRef,
-        requestId: clampString(req.id, 64),
+        requestId: clampString(req.id, 32),
         paymentApp: req.paymentApp,
         createdAtServer: serverTimestamp(),
       });
@@ -449,12 +475,13 @@ export async function submitPatientRequestToCloud(req: MedNoteRequest): Promise<
     }
 
     await batch.commit();
+    return releaseKey;
   } catch (error) {
     const code = (error as { code?: string })?.code ?? '';
     const msg = error instanceof Error ? error.message.toLowerCase() : '';
     if (
       (code === 'permission-denied' || msg.includes('permission') || msg.includes('already exists')) &&
-      normalizedRef.length >= 6
+      normalizedRef.length >= 8
     ) {
       throw new DuplicatePaymentReferenceError();
     }
@@ -551,39 +578,59 @@ export async function updateRequestPaymentVerification(
 }
 
 /**
- * Patient cross-device lookup by Reference ID (e.g., MN-48291, 48291, or legacy MN-48K9P2).
+ * Patient one-tap lookup using the 128-bit releaseKey from a magic download link.
  */
-export async function lookupPatientReleaseById(
-  referenceId: string
+export async function lookupPatientReleaseByKey(
+  releaseKey: string
+): Promise<MedNoteRequest | null> {
+  const cleanKey = releaseKey.trim().toLowerCase();
+  if (!RELEASE_KEY_PATTERN.test(cleanKey)) {
+    return null;
+  }
+
+  const path = `${RELEASES_COLLECTION}/${cleanKey}`;
+  try {
+    const snap = await getDoc(doc(db, RELEASES_COLLECTION, cleanKey));
+    if (!snap.exists()) return null;
+    const req = mapDocToMedNoteRequest(snap.data() as Record<string, unknown>);
+    req.releaseKey = cleanKey;
+
+    if (req.status === 'Issued' && req.uploadedFileMeta) {
+      const signedFile = await fetchRequestSignedFile(cleanKey);
+      if (signedFile) {
+        req.uploadedSignedDocument = signedFile;
+      }
+    }
+
+    return req;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+/**
+ * Patient cross-device lookup by short Reference ID (e.g., MN-48K9P2 or 48K9P2)
+ * verified with the patient's email address (derives the 128-bit releaseKey).
+ */
+export async function lookupPatientReleaseByIdAndEmail(
+  referenceId: string,
+  email: string
 ): Promise<MedNoteRequest | null> {
   const rawClean = referenceId.trim().toUpperCase().replace(/\s+/g, '');
-  if (!/^[A-Za-z0-9_-]{24,64}$/.test(rawClean)) {
+  const cleanEmail = email.trim().toLowerCase();
+  if (!/^[A-Za-z0-9_-]{4,32}$/.test(rawClean) || !cleanEmail.includes('@')) {
     return null;
   }
 
   const candidates = rawClean.startsWith('MN-')
     ? [rawClean]
-    : [rawClean, `MN-${rawClean}`];
+    : [`MN-${rawClean}`, rawClean];
 
   for (const candidateId of candidates) {
-    if (!/^[A-Za-z0-9_-]{24,64}$/.test(candidateId)) continue;
-    const path = `${RELEASES_COLLECTION}/${candidateId}`;
-    try {
-      const snap = await getDoc(doc(db, RELEASES_COLLECTION, candidateId));
-      if (!snap.exists()) continue;
-      const req = mapDocToMedNoteRequest(snap.data() as Record<string, unknown>);
-
-      if (req.status === 'Issued' && req.uploadedFileMeta) {
-        const signedFile = await fetchRequestSignedFile(candidateId);
-        if (signedFile) {
-          req.uploadedSignedDocument = signedFile;
-        }
-      }
-
-      return req;
-    } catch (error) {
-      handleFirestoreError(error, OperationType.GET, path);
-    }
+    if (!/^[A-Za-z0-9_-]{4,32}$/.test(candidateId)) continue;
+    const key = await computeReleaseKey(candidateId, cleanEmail);
+    const found = await lookupPatientReleaseByKey(key);
+    if (found) return found;
   }
 
   return null;
@@ -600,10 +647,12 @@ export async function refreshLocalRequestsFromCloud(
   const refreshed = await Promise.all(
     targets.map(async (item) => {
       try {
-        const cloud = await lookupPatientReleaseById(item.id);
+        const key = await resolveReleaseKey(item);
+        const cloud = await lookupPatientReleaseByKey(key);
         return cloud
           ? {
               ...item,
+              releaseKey: key,
               status: cloud.status,
               labRequest: cloud.labRequest ?? item.labRequest,
               labResultFileMeta: cloud.labResultFileMeta ?? item.labResultFileMeta,
@@ -654,18 +703,19 @@ export function subscribeDoctorRequests(
 }
 
 /**
- * Admin update: updates /requests/{id}, /patient_releases/{id}, and /request_files/{id} (+ chunks) atomically.
+ * Admin update: updates /requests/{id}, /patient_releases/{releaseKey}, and /request_files/{releaseKey} (+ chunks) atomically.
  */
 export async function saveDoctorUpdateToCloud(
   updated: MedNoteRequest,
   fileChange: 'keep' | 'upsert' | 'remove' = 'keep'
-): Promise<void> {
+): Promise<string> {
   const path = `${REQUESTS_COLLECTION}/${updated.id}`;
   try {
+    const releaseKey = await resolveReleaseKey(updated);
     const batch = writeBatch(db);
     const reqRef = doc(db, REQUESTS_COLLECTION, updated.id);
-    const relRef = doc(db, RELEASES_COLLECTION, updated.id);
-    const fileRef = doc(db, FILES_COLLECTION, updated.id);
+    const relRef = doc(db, RELEASES_COLLECTION, releaseKey);
+    const fileRef = doc(db, FILES_COLLECTION, releaseKey);
 
     const labRequest = sanitizeLabRequest(updated.labRequest);
     const prenatal = sanitizePrenatal(updated.prenatal);
@@ -674,6 +724,7 @@ export async function saveDoctorUpdateToCloud(
 
     const reqUpdate: Record<string, unknown> = {
       status: updated.status,
+      releaseKey,
       updatedAt: serverTimestamp(),
       ...(labRequest ? { labRequest } : {}),
       ...(prenatal ? { prenatal } : {}),
@@ -689,18 +740,18 @@ export async function saveDoctorUpdateToCloud(
     };
 
     if (fileChange === 'upsert' && updated.uploadedSignedDocument && meta) {
-      await stageDeleteFileChunks(batch, FILES_COLLECTION, updated.id);
+      await stageDeleteFileChunks(batch, FILES_COLLECTION, releaseKey);
       reqUpdate.uploadedFileMeta = meta;
       relUpdate.uploadedFileMeta = meta;
       stageBinaryFileWrite(
         batch,
         FILES_COLLECTION,
-        updated.id,
+        releaseKey,
         meta,
         updated.uploadedSignedDocument.dataUrl
       );
     } else if (fileChange === 'remove') {
-      await stageDeleteFileChunks(batch, FILES_COLLECTION, updated.id);
+      await stageDeleteFileChunks(batch, FILES_COLLECTION, releaseKey);
       reqUpdate.uploadedFileMeta = deleteField();
       relUpdate.uploadedFileMeta = deleteField();
       batch.delete(fileRef);
@@ -710,6 +761,7 @@ export async function saveDoctorUpdateToCloud(
     batch.update(relRef, relUpdate);
 
     await batch.commit();
+    return releaseKey;
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -718,19 +770,22 @@ export async function saveDoctorUpdateToCloud(
 /**
  * Admin batch creation for quick upload or loading sample records.
  */
-export async function createDoctorRecordsBatch(records: MedNoteRequest[]): Promise<void> {
-  if (records.length === 0) return;
+export async function createDoctorRecordsBatch(records: MedNoteRequest[]): Promise<MedNoteRequest[]> {
+  if (records.length === 0) return [];
   const path = REQUESTS_COLLECTION;
   try {
     const batch = writeBatch(db);
+    const enriched: MedNoteRequest[] = [];
     for (const record of records) {
       const cleanId = clampString(record.id, 32);
-      const safeRecord: MedNoteRequest = { ...record, id: cleanId };
+      const releaseKey = await resolveReleaseKey({ ...record, id: cleanId });
+      const safeRecord: MedNoteRequest = { ...record, id: cleanId, releaseKey };
+      enriched.push(safeRecord);
       const reqRef = doc(db, REQUESTS_COLLECTION, cleanId);
-      const relRef = doc(db, RELEASES_COLLECTION, cleanId);
+      const relRef = doc(db, RELEASES_COLLECTION, releaseKey);
 
-      batch.set(reqRef, buildRequestDocPayload(safeRecord, true));
-      batch.set(relRef, buildReleaseDocPayload(safeRecord, true));
+      batch.set(reqRef, buildRequestDocPayload(safeRecord, true, false, releaseKey));
+      batch.set(relRef, buildReleaseDocPayload(safeRecord, true, false, releaseKey));
 
       if (safeRecord.uploadedSignedDocument) {
         const meta = extractUploadedFileMeta(safeRecord.uploadedSignedDocument);
@@ -738,7 +793,7 @@ export async function createDoctorRecordsBatch(records: MedNoteRequest[]): Promi
           stageBinaryFileWrite(
             batch,
             FILES_COLLECTION,
-            cleanId,
+            releaseKey,
             meta,
             safeRecord.uploadedSignedDocument.dataUrl
           );
@@ -746,26 +801,31 @@ export async function createDoctorRecordsBatch(records: MedNoteRequest[]): Promi
       }
     }
     await batch.commit();
+    return enriched;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
 }
 
 /**
- * Admin permanent purge: deletes /requests/{id}, /patient_releases/{id},
- * /request_files/{id} (+ chunks), /patient_uploads/{id} (+ chunks),
+ * Admin permanent purge: deletes /requests/{id}, /patient_releases/{releaseKey},
+ * /request_files/{releaseKey} (+ chunks), /patient_uploads/{id} (+ chunks),
  * and /payment_receipts/{id} (+ chunks).
  */
-export async function deleteDoctorRequestFromCloud(requestId: string): Promise<void> {
+export async function deleteDoctorRequestFromCloud(
+  requestId: string,
+  releaseKey?: string
+): Promise<void> {
   const path = `${REQUESTS_COLLECTION}/${requestId}`;
+  const relKey = releaseKey && RELEASE_KEY_PATTERN.test(releaseKey) ? releaseKey : requestId;
   try {
     const batch = writeBatch(db);
-    await stageDeleteFileChunks(batch, FILES_COLLECTION, requestId);
+    await stageDeleteFileChunks(batch, FILES_COLLECTION, relKey);
     await stageDeleteFileChunks(batch, PATIENT_UPLOADS_COLLECTION, requestId);
     await stageDeleteFileChunks(batch, PAYMENT_RECEIPTS_COLLECTION, requestId);
     batch.delete(doc(db, REQUESTS_COLLECTION, requestId));
-    batch.delete(doc(db, RELEASES_COLLECTION, requestId));
-    batch.delete(doc(db, FILES_COLLECTION, requestId));
+    batch.delete(doc(db, RELEASES_COLLECTION, relKey));
+    batch.delete(doc(db, FILES_COLLECTION, relKey));
     batch.delete(doc(db, PATIENT_UPLOADS_COLLECTION, requestId));
     batch.delete(doc(db, PAYMENT_RECEIPTS_COLLECTION, requestId));
     await batch.commit();

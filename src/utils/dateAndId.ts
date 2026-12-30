@@ -2,8 +2,8 @@ import { SERVICES, STORAGE_KEY } from '../config/mednoteConfig';
 import type { MedNoteRequest, ServiceId, ServiceOption } from '../types/mednote';
 
 /**
- * Generates a cryptographically random, unguessable MedNote reference code:
- * MN-<26 base32 chars> (29 chars total, 130 bits of entropy) to protect patient privacy.
+ * Generates a compact, mobile-friendly MedNote reference code:
+ * MN-<6 base32 chars> (e.g. MN-48K9P2, ~1 billion combinations).
  */
 const REF_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
@@ -12,7 +12,7 @@ export function generateReferenceId(existingIds: Set<string> = new Set()): strin
   let attempts = 0;
 
   do {
-    const bytes = new Uint8Array(26);
+    const bytes = new Uint8Array(6);
     crypto.getRandomValues(bytes);
     let token = '';
     for (let i = 0; i < bytes.length; i++) {
@@ -23,6 +23,46 @@ export function generateReferenceId(existingIds: Set<string> = new Set()): strin
   } while (existingIds.has(candidate) && attempts < 30);
 
   return candidate;
+}
+
+/**
+ * Computes a deterministic 128-bit (32-char lowercase hex) patient release key
+ * from the short Reference ID and normalized patient email using SHA-256.
+ * Used as the Firestore document key for /patient_releases and /request_files
+ * so short codes cannot be enumerated without the patient's email or magic link.
+ */
+export async function computeReleaseKey(
+  requestId: string,
+  email: string
+): Promise<string> {
+  const normalizedId = requestId.trim().toUpperCase().replace(/\s+/g, '');
+  const normalizedEmail = email.trim().toLowerCase();
+  const input = new TextEncoder().encode(`mednoteph:v1:${normalizedId}|${normalizedEmail}`);
+  const hashBuffer = await crypto.subtle.digest('SHA-256', input);
+  const hashBytes = new Uint8Array(hashBuffer);
+  let hex = '';
+  for (let i = 0; i < 16; i++) {
+    hex += hashBytes[i].toString(16).padStart(2, '0');
+  }
+  return hex;
+}
+
+/**
+ * Builds a one-tap direct download link for a patient's document.
+ */
+export function buildPatientDownloadUrl(
+  requestId: string,
+  releaseKey?: string
+): string {
+  const origin =
+    typeof window !== 'undefined' && window.location?.origin
+      ? window.location.origin
+      : 'https://mednote.theideashelfph.com';
+  const params = new URLSearchParams({ ref: requestId });
+  if (releaseKey && /^[a-f0-9]{32,64}$/.test(releaseKey)) {
+    params.set('key', releaseKey);
+  }
+  return `${origin}/?${params.toString()}`;
 }
 
 /**
@@ -104,6 +144,7 @@ export function buildReleaseEmail(req: MedNoteRequest): string {
   const physicianLine = req.doctorData?.physicianName
     ? `Reviewed by: ${req.doctorData.physicianName}${req.doctorData.credentials ? `, ${req.doctorData.credentials}` : ''}`
     : 'Reviewed by a PRC-licensed MedNote physician';
+  const directLink = buildPatientDownloadUrl(req.id, req.releaseKey);
 
   return `Subject: MedNote Document Ready — Ref ${req.id}
 
@@ -111,7 +152,10 @@ Dear ${req.fullName},
 
 Good day. Your ${req.serviceName} request (Reference ID: ${req.id}) has been reviewed and completed in writing by a licensed physician.
 
-Please find your official signed PDF document attached to this email. You may download, print, or share it directly with your employer, school, or healthcare provider.
+One-Tap Download Link (no typing needed):
+${directLink}
+
+You can also view or download your official signed PDF anytime by visiting our portal and entering Reference ID ${req.id} together with your email address.
 
 Document Summary:
 - Reference ID: ${req.id}

@@ -89,7 +89,8 @@ export interface VerifiedBankCredit {
 }
 
 export interface MedNoteRequest {
-  id: string; // e.g. MN-48291
+  id: string; // e.g. MN-48K9P2
+  releaseKey?: string; // 32-char SHA-256 lookup key derived from id + normalized email
   createdAt: string;
   serviceId: ServiceId;
   serviceName: string;

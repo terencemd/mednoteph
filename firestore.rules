@@ -48,9 +48,20 @@ service cloud.firestore {
 
     function isValidRequestId(id) {
       return id is string &&
-        id.size() >= 24 &&
-        id.size() <= 64 &&
+        id.size() >= 4 &&
+        id.size() <= 32 &&
         id.matches('^[A-Za-z0-9_-]+$');
+    }
+
+    function isValidReleaseKey(key) {
+      return key is string &&
+        key.size() >= 32 &&
+        key.size() <= 64 &&
+        key.matches('^[a-f0-9]+$');
+    }
+
+    function isValidBinaryDocId(id) {
+      return isValidRequestId(id) || isValidReleaseKey(id);
     }
 
     function isAllowedMimeType(mimeType) {
@@ -233,6 +244,7 @@ service cloud.firestore {
         ]) &&
         data.keys().hasOnly([
           'id',
+          'releaseKey',
           'createdAt',
           'createdAtServer',
           'updatedAt',
@@ -257,6 +269,7 @@ service cloud.firestore {
           'uploadedFileMeta'
         ]) &&
         data.id == requestId &&
+        (!('releaseKey' in data) || isValidReleaseKey(data.releaseKey)) &&
         data.createdAt is string && data.createdAt.size() >= 10 && data.createdAt.size() <= 40 &&
         data.createdAtServer is timestamp &&
         data.updatedAt is timestamp &&
@@ -283,6 +296,8 @@ service cloud.firestore {
 
     function isValidNewPatientRequest(requestId, data) {
       return isValidMedNoteRequestBase(requestId, data) &&
+        'releaseKey' in data &&
+        isValidReleaseKey(data.releaseKey) &&
         data.status == 'Pending Review' &&
         data.createdAtServer == request.time &&
         data.updatedAt == request.time &&
@@ -300,11 +315,11 @@ service cloud.firestore {
           data.serviceId == 'lab_interpretation' &&
           existsAfter(/databases/$(database)/documents/patient_uploads/$(requestId))
         )) &&
-        existsAfter(/databases/$(database)/documents/patient_releases/$(requestId));
+        existsAfter(/databases/$(database)/documents/patient_releases/$(data.releaseKey));
     }
 
-    function isValidPatientReleaseBase(requestId, data) {
-      return isValidRequestId(requestId) &&
+    function isValidPatientReleaseBase(docId, data) {
+      return isValidBinaryDocId(docId) &&
         data.keys().hasAll([
           'id',
           'createdAt',
@@ -320,6 +335,7 @@ service cloud.firestore {
         ]) &&
         data.keys().hasOnly([
           'id',
+          'releaseKey',
           'createdAt',
           'createdAtServer',
           'updatedAt',
@@ -336,7 +352,11 @@ service cloud.firestore {
           'doctorData',
           'uploadedFileMeta'
         ]) &&
-        data.id == requestId &&
+        isValidRequestId(data.id) &&
+        (
+          ('releaseKey' in data && isValidReleaseKey(data.releaseKey) && data.releaseKey == docId) ||
+          (!('releaseKey' in data) && data.id == docId)
+        ) &&
         data.createdAt is string && data.createdAt.size() >= 10 && data.createdAt.size() <= 40 &&
         data.createdAtServer is timestamp &&
         data.updatedAt is timestamp &&
@@ -376,23 +396,29 @@ service cloud.firestore {
         );
     }
 
-    function isValidNewPatientRelease(requestId, data) {
-      return isValidPatientReleaseBase(requestId, data) &&
+    function isValidNewPatientRelease(releaseKey, data) {
+      return isValidReleaseKey(releaseKey) &&
+        isValidPatientReleaseBase(releaseKey, data) &&
+        'releaseKey' in data &&
+        data.releaseKey == releaseKey &&
+        'id' in data &&
+        isValidRequestId(data.id) &&
         data.status == 'Pending Review' &&
         data.createdAtServer == request.time &&
         data.updatedAt == request.time &&
         !('uploadedFileMeta' in data) &&
         !('doctorData' in data) &&
-        !exists(/databases/$(database)/documents/requests/$(requestId)) &&
-        existsAfter(/databases/$(database)/documents/requests/$(requestId)) &&
+        !exists(/databases/$(database)/documents/requests/$(data.id)) &&
+        existsAfter(/databases/$(database)/documents/requests/$(data.id)) &&
+        getAfter(/databases/$(database)/documents/requests/$(data.id)).data.releaseKey == releaseKey &&
         matchesNewRequestAfter(
           data,
-          getAfter(/databases/$(database)/documents/requests/$(requestId)).data
+          getAfter(/databases/$(database)/documents/requests/$(data.id)).data
         );
     }
 
-    function isValidSignedDocumentFile(requestId, data) {
-      return isValidRequestId(requestId) &&
+    function isValidSignedDocumentFile(docId, data) {
+      return isValidBinaryDocId(docId) &&
         data.keys().hasAll([
           'requestId',
           'fileName',
@@ -410,7 +436,7 @@ service cloud.firestore {
           'uploadedAt',
           'updatedAt'
         ]) &&
-        data.requestId == requestId &&
+        data.requestId == docId &&
         data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 200 &&
         isAllowedMimeType(data.mimeType) &&
         data.uploadedAt is string && data.uploadedAt.size() >= 10 && data.uploadedAt.size() <= 40 &&
@@ -433,14 +459,15 @@ service cloud.firestore {
         );
     }
 
-    function isValidFileChunk(requestId, chunkId, data) {
-      return isValidRequestId(requestId) &&
+    function isValidFileChunk(docId, chunkId, data) {
+      return isValidBinaryDocId(docId) &&
         data.keys().hasAll(['requestId', 'index', 'data', 'updatedAt']) &&
         data.keys().hasOnly(['requestId', 'index', 'data', 'updatedAt']) &&
-        data.requestId == requestId &&
+        data.requestId == docId &&
         data.index is int && data.index >= 0 && data.index < 12 &&
         chunkId == string(data.index) &&
         data.data is string && data.data.size() >= 1 && data.data.size() <= 800000 &&
+        (data.index != 0 || data.data.matches('^data:(application/pdf|image/jpeg|image/png|image/webp);base64,.*$')) &&
         data.updatedAt == request.time;
     }
 
@@ -467,6 +494,7 @@ service cloud.firestore {
         incoming().createdAtServer == existing().createdAtServer &&
         incoming().updatedAt == request.time &&
         incoming().diff(existing()).affectedKeys().hasOnly([
+          'releaseKey',
           'status',
           'labRequest',
           'prenatal',
@@ -479,21 +507,22 @@ service cloud.firestore {
       allow delete: if isValidRequestId(requestId) && isAdmin();
     }
 
-    // 2. PII-minimized patient release lookup (exact Reference ID only)
-    match /patient_releases/{requestId} {
-      allow get: if isValidRequestId(requestId);
+    // 2. PII-minimized patient release lookup (128-bit SHA-256 releaseKey only)
+    match /patient_releases/{releaseKey} {
+      allow get: if isAdmin() || isValidReleaseKey(releaseKey);
       allow list: if isAdmin();
 
       allow create: if (
         isAdmin() &&
-        isValidPatientReleaseBase(requestId, incoming()) &&
+        isValidPatientReleaseBase(releaseKey, incoming()) &&
         incoming().createdAtServer == request.time &&
         incoming().updatedAt == request.time
-      ) || isValidNewPatientRelease(requestId, incoming());
+      ) || isValidNewPatientRelease(releaseKey, incoming());
 
       allow update: if isAdmin() &&
-        isValidPatientReleaseBase(requestId, incoming()) &&
+        isValidPatientReleaseBase(releaseKey, incoming()) &&
         incoming().id == existing().id &&
+        (!('releaseKey' in existing()) || ('releaseKey' in incoming() && incoming().releaseKey == existing().releaseKey)) &&
         incoming().createdAt == existing().createdAt &&
         incoming().createdAtServer == existing().createdAtServer &&
         incoming().updatedAt == request.time &&
@@ -506,35 +535,33 @@ service cloud.firestore {
           'updatedAt'
         ]);
 
-      allow delete: if isValidRequestId(requestId) && isAdmin();
+      allow delete: if isValidBinaryDocId(releaseKey) && isAdmin();
     }
 
-    // 3. Signed PDF / image binaries (restricted to admins or issued release lookup)
-    match /request_files/{requestId} {
-      allow get: if isValidRequestId(requestId) && (
-        isAdmin() || (
-          exists(/databases/$(database)/documents/patient_releases/$(requestId)) &&
-          get(/databases/$(database)/documents/patient_releases/$(requestId)).data.status == 'Issued'
-        )
+    // 3. Signed PDF / image binaries (restricted to admins or issued release lookup via 128-bit releaseKey)
+    match /request_files/{releaseKey} {
+      allow get: if isAdmin() || (
+        isValidReleaseKey(releaseKey) &&
+        exists(/databases/$(database)/documents/patient_releases/$(releaseKey)) &&
+        get(/databases/$(database)/documents/patient_releases/$(releaseKey)).data.status == 'Issued'
       );
       allow list: if isAdmin();
 
       allow create, update: if isAdmin() &&
-        isValidSignedDocumentFile(requestId, incoming());
+        isValidSignedDocumentFile(releaseKey, incoming());
 
-      allow delete: if isValidRequestId(requestId) && isAdmin();
+      allow delete: if isValidBinaryDocId(releaseKey) && isAdmin();
 
       // Chunked slices for PDFs / images up to 5 MB
       match /chunks/{chunkId} {
-        allow get, list: if isValidRequestId(requestId) && (
-          isAdmin() || (
-            exists(/databases/$(database)/documents/patient_releases/$(requestId)) &&
-            get(/databases/$(database)/documents/patient_releases/$(requestId)).data.status == 'Issued'
-          )
+        allow get, list: if isAdmin() || (
+          isValidReleaseKey(releaseKey) &&
+          exists(/databases/$(database)/documents/patient_releases/$(releaseKey)) &&
+          get(/databases/$(database)/documents/patient_releases/$(releaseKey)).data.status == 'Issued'
         );
         allow create, update: if isAdmin() &&
-          isValidFileChunk(requestId, chunkId, incoming());
-        allow delete: if isValidRequestId(requestId) && isAdmin();
+          isValidFileChunk(releaseKey, chunkId, incoming());
+        allow delete: if isValidBinaryDocId(releaseKey) && isAdmin();
       }
     }
 

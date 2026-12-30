@@ -1,7 +1,7 @@
 import { useState } from 'react';
-import { Check, CheckCircle2, Copy, FileDown, FilePlus2, Loader2, Printer } from 'lucide-react';
+import { Check, CheckCircle2, Copy, FileDown, FilePlus2, Link2, Loader2, Printer } from 'lucide-react';
 import type { MedNoteRequest } from '../types/mednote';
-import { formatPhp } from '../utils/dateAndId';
+import { buildPatientDownloadUrl, formatPhp } from '../utils/dateAndId';
 import { downloadDocumentPdf } from '../utils/pdfDownload';
 import { DocumentSheet } from './DocumentSheet';
 
@@ -15,6 +15,7 @@ export function PatientConfirmation({
   onNewRequest,
 }: PatientConfirmationProps) {
   const [copiedRef, setCopiedRef] = useState(false);
+  const [copiedLink, setCopiedLink] = useState(false);
   const [isDownloadingPdf, setIsDownloadingPdf] = useState(false);
 
   const handleCopyRef = async () => {
@@ -25,6 +26,17 @@ export function PatientConfirmation({
     }
     setCopiedRef(true);
     setTimeout(() => setCopiedRef(false), 2200);
+  };
+
+  const handleCopyLink = async () => {
+    try {
+      const url = buildPatientDownloadUrl(request.id, request.releaseKey);
+      await navigator.clipboard.writeText(url);
+    } catch {
+      // Fallback handled cleanly
+    }
+    setCopiedLink(true);
+    setTimeout(() => setCopiedLink(false), 2200);
   };
 
   const handleDownloadPdf = async () => {
@@ -132,6 +144,24 @@ export function PatientConfirmation({
           >
             <Printer className="h-4 w-4 text-slate-500" aria-hidden="true" />
             <span>Print</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleCopyLink}
+            className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50/70 px-4 py-2.5 text-sm font-medium text-emerald-900 transition-colors hover:bg-emerald-100/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#d92140]"
+          >
+            {copiedLink ? (
+              <>
+                <Check className="h-4 w-4 text-emerald-600" aria-hidden="true" />
+                <span>Direct Link Copied</span>
+              </>
+            ) : (
+              <>
+                <Link2 className="h-4 w-4 text-emerald-700" aria-hidden="true" />
+                <span>Copy Direct Link</span>
+              </>
+            )}
           </button>
 
           <button
