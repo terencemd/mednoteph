@@ -256,8 +256,12 @@ function buildRequestDocPayload(req: MedNoteRequest, includeServerCreateTime: bo
     req.uploadedFileMeta
   );
 
+  const paymentRef = includeServerCreateTime
+    ? normalizePaymentReference(req.paymentReferenceNumber)
+    : clampString(req.paymentReferenceNumber, 100);
+
   const payload: Record<string, unknown> = {
-    id: clampString(req.id, 32),
+    id: clampString(req.id, 64),
     createdAt: clampString(req.createdAt, 40),
     updatedAt: serverTimestamp(),
     serviceId: req.serviceId,
@@ -269,7 +273,7 @@ function buildRequestDocPayload(req: MedNoteRequest, includeServerCreateTime: bo
     mobileNumber: clampString(req.mobileNumber, 40),
     clinicalNotes: clampString(req.clinicalNotes, 3000),
     paymentApp: req.paymentApp,
-    paymentReferenceNumber: clampString(req.paymentReferenceNumber, 100),
+    paymentReferenceNumber: paymentRef,
     privacyConsentAccepted: Boolean(req.privacyConsentAccepted),
     status: req.status,
   };
@@ -286,16 +290,16 @@ function buildRequestDocPayload(req: MedNoteRequest, includeServerCreateTime: bo
   if (paymentReceiptMeta) {
     payload.paymentReceiptMeta = paymentReceiptMeta;
   }
-  if (paymentVerification) {
+  if (!includeServerCreateTime && paymentVerification) {
     payload.paymentVerification = paymentVerification;
   }
   if (prenatal) {
     payload.prenatal = prenatal;
   }
-  if (doctorData) {
+  if (!includeServerCreateTime && doctorData) {
     payload.doctorData = doctorData;
   }
-  if (uploadedFileMeta) {
+  if (!includeServerCreateTime && uploadedFileMeta) {
     payload.uploadedFileMeta = uploadedFileMeta;
   }
 
@@ -316,7 +320,7 @@ function buildReleaseDocPayload(req: MedNoteRequest, includeServerCreateTime: bo
   );
 
   const payload: Record<string, unknown> = {
-    id: clampString(req.id, 32),
+    id: clampString(req.id, 64),
     createdAt: clampString(req.createdAt, 40),
     updatedAt: serverTimestamp(),
     serviceId: req.serviceId,
@@ -340,10 +344,10 @@ function buildReleaseDocPayload(req: MedNoteRequest, includeServerCreateTime: bo
   if (prenatal) {
     payload.prenatal = prenatal;
   }
-  if (doctorData) {
+  if (!includeServerCreateTime && doctorData) {
     payload.doctorData = doctorData;
   }
-  if (uploadedFileMeta) {
+  if (!includeServerCreateTime && uploadedFileMeta) {
     payload.uploadedFileMeta = uploadedFileMeta;
   }
 
@@ -405,11 +409,11 @@ export async function submitPatientRequestToCloud(req: MedNoteRequest): Promise<
     batch.set(reqRef, buildRequestDocPayload(req, true));
     batch.set(relRef, buildReleaseDocPayload(req, true));
 
-    if (normalizedRef.length >= 6 && normalizedRef.length <= 64) {
+    if (normalizedRef.length >= 8 && normalizedRef.length <= 64) {
       const usedRefDoc = doc(db, USED_REFS_COLLECTION, normalizedRef);
       batch.set(usedRefDoc, {
         normalizedRef,
-        requestId: clampString(req.id, 32),
+        requestId: clampString(req.id, 64),
         paymentApp: req.paymentApp,
         createdAtServer: serverTimestamp(),
       });
@@ -553,7 +557,7 @@ export async function lookupPatientReleaseById(
   referenceId: string
 ): Promise<MedNoteRequest | null> {
   const rawClean = referenceId.trim().toUpperCase().replace(/\s+/g, '');
-  if (!/^[A-Za-z0-9_-]{4,32}$/.test(rawClean)) {
+  if (!/^[A-Za-z0-9_-]{24,64}$/.test(rawClean)) {
     return null;
   }
 
@@ -562,7 +566,7 @@ export async function lookupPatientReleaseById(
     : [rawClean, `MN-${rawClean}`];
 
   for (const candidateId of candidates) {
-    if (!/^[A-Za-z0-9_-]{4,32}$/.test(candidateId)) continue;
+    if (!/^[A-Za-z0-9_-]{24,64}$/.test(candidateId)) continue;
     const path = `${RELEASES_COLLECTION}/${candidateId}`;
     try {
       const snap = await getDoc(doc(db, RELEASES_COLLECTION, candidateId));

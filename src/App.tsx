@@ -33,6 +33,7 @@ import { QrPaymentBox } from './components/QrPaymentBox';
 import { SampleDocumentsSection } from './components/SampleDocumentsSection';
 import {
   ADMIN_EMAIL,
+  isAdminEmail,
   auth,
   formatFirebaseQuotaOrPermissionMessage,
   isInAppBrowser,
@@ -131,7 +132,7 @@ export default function App() {
     isAuthReady &&
       authUser &&
       authUser.emailVerified &&
-      authUser.email?.toLowerCase() === ADMIN_EMAIL.toLowerCase()
+      isAdminEmail(authUser.email)
   );
 
   useEffect(() => {

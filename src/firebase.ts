@@ -8,7 +8,18 @@ import {
 import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
 
-export const ADMIN_EMAIL = 'burgoterence@gmail.com';
+export const ADMIN_EMAILS = [
+  'terenceburgo@gmail.com',
+  'burgoterence@gmail.com',
+] as const;
+
+export const ADMIN_EMAIL = ADMIN_EMAILS[0];
+
+export function isAdminEmail(email?: string | null): boolean {
+  if (!email) return false;
+  const normalized = email.trim().toLowerCase();
+  return ADMIN_EMAILS.some((allowed) => allowed === normalized);
+}
 
 const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);

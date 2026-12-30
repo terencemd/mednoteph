@@ -2,15 +2,23 @@ import { SERVICES, STORAGE_KEY } from '../config/mednoteConfig';
 import type { MedNoteRequest, ServiceId, ServiceOption } from '../types/mednote';
 
 /**
- * Generates a simple, mobile-friendly MedNote reference code: MN-XXXXX (5 digits)
+ * Generates a cryptographically random, unguessable MedNote reference code:
+ * MN-<26 base32 chars> (29 chars total, 130 bits of entropy) to protect patient privacy.
  */
+const REF_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
 export function generateReferenceId(existingIds: Set<string> = new Set()): string {
   let candidate = '';
   let attempts = 0;
 
   do {
-    const num = 10000 + Math.floor(Math.random() * 90000);
-    candidate = `MN-${num}`;
+    const bytes = new Uint8Array(26);
+    crypto.getRandomValues(bytes);
+    let token = '';
+    for (let i = 0; i < bytes.length; i++) {
+      token += REF_ALPHABET[bytes[i] % REF_ALPHABET.length];
+    }
+    candidate = `MN-${token}`;
     attempts++;
   } while (existingIds.has(candidate) && attempts < 30);
 

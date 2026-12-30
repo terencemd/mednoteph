@@ -23,18 +23,39 @@ service cloud.firestore {
       return request.auth != null;
     }
 
-    function isAdmin() {
+    function isBootstrapAdmin() {
       return isSignedIn() &&
         'email' in request.auth.token &&
+        request.auth.token.email is string &&
         request.auth.token.email_verified == true &&
-        request.auth.token.email.lower() == 'burgoterence@gmail.com';
+        request.auth.token.email.lower() == 'terenceburgo@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrapAdmin() || (
+        isSignedIn() &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.role in ['admin', 'doctor']
+      );
+    }
+
+    function isValidAdminDoc(data) {
+      return data.keys().hasAll(['email', 'role']) &&
+        data.keys().hasOnly(['email', 'role']) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+        data.role in ['admin', 'doctor'];
     }
 
     function isValidRequestId(id) {
       return id is string &&
-        id.size() >= 4 &&
-        id.size() <= 32 &&
-        id.matches('^[A-Za-z0-9_\\-]+$');
+        id.size() >= 24 &&
+        id.size() <= 64 &&
+        id.matches('^[A-Za-z0-9_-]+$');
+    }
+
+    function isAllowedMimeType(mimeType) {
+      return mimeType is string &&
+        mimeType in ['application/pdf', 'image/jpeg', 'image/png', 'image/webp'];
     }
 
     function isValidServiceAndFee(data) {
@@ -132,23 +153,12 @@ service cloud.firestore {
         d.issuedAt is string && d.issuedAt.size() <= 40;
     }
 
-    function isUnissuedDoctorData(d) {
-      return isValidDoctorData(d) &&
-        d.physicianName == '' &&
-        d.prcLicenseNumber == '' &&
-        d.findingsOrAssessment == '' &&
-        d.recommendationsOrRemarks == '' &&
-        d.restDaysOrClearance == '' &&
-        d.typedSignature == '' &&
-        d.issuedAt == '';
-    }
-
     function isValidUploadedFileMeta(m) {
       return m is map &&
         m.keys().hasAll(['fileName', 'mimeType', 'uploadedAt']) &&
         m.keys().hasOnly(['fileName', 'mimeType', 'uploadedAt']) &&
         m.fileName is string && m.fileName.size() >= 1 && m.fileName.size() <= 200 &&
-        m.mimeType is string && m.mimeType.size() >= 3 && m.mimeType.size() <= 80 &&
+        isAllowedMimeType(m.mimeType) &&
         m.uploadedAt is string && m.uploadedAt.size() <= 40;
     }
 
@@ -192,7 +202,7 @@ service cloud.firestore {
 
     function isValidUsedPaymentRef(normalizedRef, data) {
       return normalizedRef is string &&
-        normalizedRef.matches('^[A-Z0-9]{6,64}$') &&
+        normalizedRef.matches('^[A-Z0-9]{8,64}$') &&
         data.keys().hasAll(['normalizedRef', 'requestId', 'paymentApp', 'createdAtServer']) &&
         data.keys().hasOnly(['normalizedRef', 'requestId', 'paymentApp', 'createdAtServer']) &&
         data.normalizedRef == normalizedRef &&
@@ -281,11 +291,8 @@ service cloud.firestore {
         existsAfter(/databases/$(database)/documents/used_payment_refs/$(data.paymentReferenceNumber)) &&
         getAfter(/databases/$(database)/documents/used_payment_refs/$(data.paymentReferenceNumber)).data.requestId == requestId &&
         !('uploadedFileMeta' in data) &&
-        (!('doctorData' in data) || isUnissuedDoctorData(data.doctorData)) &&
-        (!('paymentVerification' in data) || (
-          data.paymentVerification.status == 'unverified' &&
-          !('verifiedBy' in data.paymentVerification)
-        )) &&
+        !('doctorData' in data) &&
+        !('paymentVerification' in data) &&
         (!('paymentReceiptMeta' in data) ||
           existsAfter(/databases/$(database)/documents/payment_receipts/$(requestId))
         ) &&
@@ -347,20 +354,41 @@ service cloud.firestore {
         (!('uploadedFileMeta' in data) || isValidUploadedFileMeta(data.uploadedFileMeta));
     }
 
+    function matchesNewRequestAfter(data, reqAfter) {
+      return reqAfter.fullName == data.fullName &&
+        reqAfter.ageSex == data.ageSex &&
+        reqAfter.serviceId == data.serviceId &&
+        reqAfter.serviceName == data.serviceName &&
+        reqAfter.fee == data.fee &&
+        reqAfter.createdAt == data.createdAt &&
+        reqAfter.clinicalNotes == data.clinicalNotes &&
+        (
+          (!('labRequest' in data) && !('labRequest' in reqAfter)) ||
+          ('labRequest' in data && 'labRequest' in reqAfter && reqAfter.labRequest == data.labRequest)
+        ) &&
+        (
+          (!('prenatal' in data) && !('prenatal' in reqAfter)) ||
+          ('prenatal' in data && 'prenatal' in reqAfter && reqAfter.prenatal == data.prenatal)
+        ) &&
+        (
+          (!('labResultFileMeta' in data) && !('labResultFileMeta' in reqAfter)) ||
+          ('labResultFileMeta' in data && 'labResultFileMeta' in reqAfter && reqAfter.labResultFileMeta == data.labResultFileMeta)
+        );
+    }
+
     function isValidNewPatientRelease(requestId, data) {
       return isValidPatientReleaseBase(requestId, data) &&
         data.status == 'Pending Review' &&
         data.createdAtServer == request.time &&
         data.updatedAt == request.time &&
         !('uploadedFileMeta' in data) &&
-        (!('doctorData' in data) || isUnissuedDoctorData(data.doctorData)) &&
+        !('doctorData' in data) &&
         !exists(/databases/$(database)/documents/requests/$(requestId)) &&
         existsAfter(/databases/$(database)/documents/requests/$(requestId)) &&
-        getAfter(/databases/$(database)/documents/requests/$(requestId)).data.fullName == data.fullName &&
-        getAfter(/databases/$(database)/documents/requests/$(requestId)).data.ageSex == data.ageSex &&
-        getAfter(/databases/$(database)/documents/requests/$(requestId)).data.serviceId == data.serviceId &&
-        getAfter(/databases/$(database)/documents/requests/$(requestId)).data.fee == data.fee &&
-        getAfter(/databases/$(database)/documents/requests/$(requestId)).data.clinicalNotes == data.clinicalNotes;
+        matchesNewRequestAfter(
+          data,
+          getAfter(/databases/$(database)/documents/requests/$(requestId)).data
+        );
     }
 
     function isValidSignedDocumentFile(requestId, data) {
@@ -384,12 +412,24 @@ service cloud.firestore {
         ]) &&
         data.requestId == requestId &&
         data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 200 &&
-        data.mimeType is string && data.mimeType.size() >= 3 && data.mimeType.size() <= 80 &&
+        isAllowedMimeType(data.mimeType) &&
         data.uploadedAt is string && data.uploadedAt.size() >= 10 && data.uploadedAt.size() <= 40 &&
         data.updatedAt == request.time &&
         (
-          (!('chunkCount' in data) && data.dataUrl is string && data.dataUrl.size() >= 20 && data.dataUrl.size() <= 850000) ||
-          ('chunkCount' in data && data.chunkCount is int && data.chunkCount >= 1 && data.chunkCount <= 12 && data.dataUrl == '')
+          (
+            !('chunkCount' in data) &&
+            data.dataUrl is string &&
+            data.dataUrl.size() >= 20 &&
+            data.dataUrl.size() <= 850000 &&
+            data.dataUrl.matches('^data:(application/pdf|image/jpeg|image/png|image/webp);base64,.*$')
+          ) ||
+          (
+            'chunkCount' in data &&
+            data.chunkCount is int &&
+            data.chunkCount >= 1 &&
+            data.chunkCount <= 12 &&
+            data.dataUrl == ''
+          )
         );
     }
 
@@ -574,7 +614,9 @@ service cloud.firestore {
         incoming().createdAtServer == request.time && (
           isAdmin() || (
             !exists(/databases/$(database)/documents/requests/$(incoming().requestId)) &&
-            existsAfter(/databases/$(database)/documents/requests/$(incoming().requestId))
+            existsAfter(/databases/$(database)/documents/requests/$(incoming().requestId)) &&
+            getAfter(/databases/$(database)/documents/requests/$(incoming().requestId)).data.paymentReferenceNumber == normalizedRef &&
+            getAfter(/databases/$(database)/documents/requests/$(incoming().requestId)).data.paymentApp == incoming().paymentApp
           )
         );
 
@@ -590,6 +632,14 @@ service cloud.firestore {
     match /verified_credits/{normalizedRef} {
       allow get, list: if isAdmin();
       allow write: if false;
+    }
+
+    // 8. Admin / Doctor RBAC allowlist (managed exclusively by bootstrap admin)
+    match /admins/{uid} {
+      allow get: if isBootstrapAdmin() || (isSignedIn() && request.auth.uid == uid);
+      allow list: if isBootstrapAdmin();
+      allow create, update: if isBootstrapAdmin() && isValidAdminDoc(incoming());
+      allow delete: if isBootstrapAdmin();
     }
   }
 }

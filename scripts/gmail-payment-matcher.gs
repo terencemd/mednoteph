@@ -25,8 +25,8 @@
  *    Function: syncBankEmailsToMedNote | Every 5 minutes.
  */
 
-const FIREBASE_PROJECT_ID = 'imperial-clarity-v77bw';
-const FIRESTORE_DATABASE_ID = 'ai-studio-mednote-0f8924f1-5bcb-4ff6-b793-70424dc6c300';
+const FIREBASE_PROJECT_ID = 'knowledgeable-library-fc43l';
+const FIRESTORE_DATABASE_ID = 'mednoteph-db';
 const PROCESSED_LABEL_NAME = 'MedNote/Processed';
 
 // Gmail search query for incoming Philippine bank / e-wallet credit alerts (last 7 days)
